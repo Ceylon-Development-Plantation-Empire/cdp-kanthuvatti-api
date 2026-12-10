@@ -1,0 +1,221 @@
+<?php
+
+use App\Http\Controllers\V1\ActivityLogController;
+use App\Http\Controllers\V1\AuthController;
+use App\Http\Controllers\V1\BranchController;
+use App\Http\Controllers\V1\CentreController;
+use App\Http\Controllers\V1\CollectionSheetController;
+use App\Http\Controllers\V1\CountryController;
+use App\Http\Controllers\V1\DatabaseController;
+use App\Http\Controllers\V1\DepartmentController;
+use App\Http\Controllers\V1\DesignationController;
+use App\Http\Controllers\V1\DocumentController;
+use App\Http\Controllers\V1\DocumentTypeController;
+use App\Http\Controllers\V1\GroupController;
+use App\Http\Controllers\V1\ImportController;
+use App\Http\Controllers\V1\LoanController;
+use App\Http\Controllers\V1\LoanProductController;
+use App\Http\Controllers\V1\MemberController;
+use App\Http\Controllers\V1\NotificationController;
+use App\Http\Controllers\V1\PermissionController;
+use App\Http\Controllers\V1\ProvinceController;
+use App\Http\Controllers\V1\RegionController;
+use App\Http\Controllers\V1\RoleController;
+use App\Http\Controllers\V1\UserController;
+use App\Http\Controllers\V1\ZonalController;
+use Illuminate\Support\Facades\Route;
+
+/* public routes */
+
+Route::prefix('v1')->group(function () {
+    Route::post('login', [AuthController::class, 'login'])->middleware('throttle:5,1');
+    // Not behind auth:api: the access token is usually expired here. The guard checks the refresh window.
+    Route::post('refresh', [AuthController::class, 'refresh'])->middleware('throttle:20,1');
+});
+
+/* protected routes */
+Route::middleware(['auth:api'])->prefix('v1')->group(function () {
+
+    Route::post('logout', [AuthController::class, 'logout']);
+    Route::get('me', [AuthController::class, 'me']);
+    Route::post('change-password', [AuthController::class, 'changePassword'])->middleware('throttle:5,1');
+});
+
+/* everything below also needs a non-temporary password */
+Route::middleware(['auth:api', 'password.changed'])->prefix('v1')->group(function () {
+
+    Route::get('users/{id}/id-number', [UserController::class, 'idNumber']);
+    Route::get('permissions/list', [PermissionController::class, 'getPermissionList']);
+    Route::apiResource('permissions', PermissionController::class);
+
+    Route::get('roles/list/', [RoleController::class, 'getAvailableRoles']);
+    Route::apiResource('roles', RoleController::class);
+
+    Route::patch('users/{id}/toggle-status', [UserController::class, 'toggleStatus']);
+    Route::apiResource('users', UserController::class);
+
+    // Countries
+    Route::prefix('countries')->group(function () {
+        Route::patch('{id}/toggle-status', [CountryController::class, 'toggleStatus']);
+        Route::get('list', [CountryController::class, 'getActiveList']);
+    });
+    Route::apiResource('countries', CountryController::class);
+
+    // Provinces
+    Route::prefix('provinces')->group(function () {
+        Route::patch('{id}/toggle-status', [ProvinceController::class, 'toggleStatus']);
+        Route::get('list', [ProvinceController::class, 'getProvinceList']);
+    });
+    Route::apiResource('provinces', ProvinceController::class);
+
+    // Zonals (Zones)
+    Route::prefix('zonals')->group(function () {
+        Route::patch('{id}/toggle-status', [ZonalController::class, 'toggleStatus']);
+        Route::get('list', [ZonalController::class, 'getZonalList']);
+    });
+    Route::apiResource('zonals', ZonalController::class);
+
+    // Regions
+    Route::prefix('regions')->group(function () {
+        Route::patch('{id}/toggle-status', [RegionController::class, 'toggleStatus']);
+        Route::get('list', [RegionController::class, 'getRegionList']);
+    });
+    Route::apiResource('regions', RegionController::class);
+
+    // Branches
+    Route::prefix('branches')->group(function () {
+        Route::patch('{id}/toggle-status', [BranchController::class, 'toggleStatus']);
+        Route::get('list', [BranchController::class, 'getBranchList']);
+    });
+    Route::apiResource('branches', BranchController::class);
+
+    // Departments
+    Route::prefix('departments')->group(function () {
+        Route::get('{id}/designations', [DepartmentController::class, 'getDesignations']);
+        Route::patch('{id}/toggle-status', [DepartmentController::class, 'toggleStatus']);
+    });
+    Route::apiResource('departments', DepartmentController::class);
+
+    // Designations
+    Route::prefix('designations')->group(function () {
+        Route::get('list', [DesignationController::class, 'getDesignationList']);
+        Route::patch('{id}/toggle-status', [DesignationController::class, 'toggleStatus']);
+    });
+    Route::apiResource('designations', DesignationController::class);
+
+    // Document Types
+    Route::prefix('document-types')->group(function () {
+        Route::get('list', [DocumentTypeController::class, 'getDocumentTypeList']);
+        Route::patch('{id}/toggle-status', [DocumentTypeController::class, 'toggleStatus']);
+    });
+    Route::apiResource('document-types', DocumentTypeController::class);
+
+    // Loan Products
+    Route::apiResource('loan-products', LoanProductController::class);
+    Route::prefix('loan-products')->group(function () {
+        Route::get('{id}/preview-schedule', [LoanProductController::class, 'previewSchedule']);
+    });
+
+    // Loans
+    Route::get('loans/{id}', [LoanController::class, 'show']);
+    Route::get('loans', [LoanController::class, 'index']);
+    Route::post('loans', [LoanController::class, 'store']);
+    Route::post('loans/preview', [LoanController::class, 'preview']);
+    Route::put('loans/{id}', [LoanController::class, 'update']);
+    Route::post('loans/{id}/send-back', [LoanController::class, 'sendBack']);
+    Route::post('loans/{id}/submit', [LoanController::class, 'submit']);
+    Route::post('loans/{id}/print-documents', [LoanController::class, 'printDocuments']);
+    Route::post('loans/{id}/approve', [LoanController::class, 'approve']);
+    Route::post('loans/{id}/reject', [LoanController::class, 'reject']);
+    Route::post('loans/{id}/collect-fee', [LoanController::class, 'collectFee']);
+    Route::post('loans/{id}/disburse', [LoanController::class, 'disburse']);
+    Route::post('loans/{id}/reschedule', [LoanController::class, 'reschedule']);
+    Route::post('loans/{id}/cancel', [LoanController::class, 'cancel']);
+    Route::post('loans/{id}/write-off', [LoanController::class, 'writeOff']);
+    Route::get('loans/{id}/schedule', [LoanController::class, 'schedule']);
+    Route::get('loans/{id}/transactions', [LoanController::class, 'transactions']);
+    Route::get('loans/{id}/documents', [LoanController::class, 'documents']);
+
+    // Groups (loan groups)
+    Route::apiResource('groups', GroupController::class);
+    Route::put('groups/{id}/repayment-settings', [GroupController::class, 'updateRepaymentSettings']);
+    Route::get('groups/{id}/repayment-settings/history', [GroupController::class, 'repaymentSettingHistory']);
+    Route::post('groups/{id}/members', [GroupController::class, 'addMember']);
+    Route::post('groups/{id}/members/{memberId}/exit', [GroupController::class, 'exitMember']);
+    Route::get('groups/{id}/leadership', [GroupController::class, 'leadership']);
+    Route::get('groups/{id}/leadership/as-of', [GroupController::class, 'leadershipAsOf']);
+    Route::get('groups/{id}/attendance', [GroupController::class, 'attendance']);
+
+    // Centres
+    Route::apiResource('centres', App\Http\Controllers\V1\CentreController::class);
+    Route::get('centres/{id}/collection-sheet', [CentreController::class, 'collectionSheet']);
+    Route::get('centres/{id}/leadership', [CentreController::class, 'leadership']);
+
+    // System Notifications
+    Route::prefix('notifications')->group(function () {
+        Route::get('/', [NotificationController::class, 'index']);
+        Route::get('unread-count', [NotificationController::class, 'unreadCount']);
+        Route::patch('{id}/read', [NotificationController::class, 'markAsRead']);
+        Route::post('mark-all-read', [NotificationController::class, 'markAllAsRead']);
+        Route::delete('{id}', [NotificationController::class, 'destroy']);
+    });
+
+    // Activity Logs
+    Route::apiResource('activity-logs', ActivityLogController::class)->only(['index', 'show']);
+
+    // Database & Data Export
+    Route::prefix('database')->group(function () {
+        Route::get('export', [DatabaseController::class, 'export']);
+        Route::get('export-data', [DatabaseController::class, 'exportData']);
+        Route::get('export-table/{table}', [DatabaseController::class, 'exportTable']);
+        Route::get('export-all-tables', [DatabaseController::class, 'exportAllTables']);
+    });
+
+    // Bulk Import
+    Route::prefix('import')->group(function () {
+        Route::get('tables', [ImportController::class, 'listTables']);
+        Route::get('catalog', [ImportController::class, 'index']);
+        Route::get('template/{table}', [ImportController::class, 'downloadTemplate']);
+        Route::post('{table}', [ImportController::class, 'import']);
+    });
+
+    // Members
+    Route::get('lookups', App\Http\Controllers\V1\LookupController::class);
+    Route::get('members', [MemberController::class, 'index']);
+    Route::post('members', [MemberController::class, 'store']);
+    Route::put('members/{id}', [MemberController::class, 'update']);
+    Route::delete('members/{id}', [MemberController::class, 'destroy']);
+    Route::get('members/{id}/sensitive', [MemberController::class, 'sensitive']);
+    Route::get('members/{id}/photos/{type}', [MemberController::class, 'photo']);
+    Route::get('members/{id}', [MemberController::class, 'show']);
+    Route::get('members/{id}/eligibility', [MemberController::class, 'eligibility']);
+    Route::get('members/{id}/score-history', [MemberController::class, 'scoreHistory']);
+
+    // Collection Sheets
+    Route::get('collection-sheets', [CollectionSheetController::class, 'index']);
+    Route::post('collection-sheets/{id}/submit', [CollectionSheetController::class, 'submit']);
+    Route::post('collection-sheets/{id}/verify', [CollectionSheetController::class, 'verify']);
+    Route::get('loans/{id}/repayments', [CollectionSheetController::class, 'repayments']);
+    Route::post('repayments/{id}/reverse', [CollectionSheetController::class, 'reverse']);
+
+    // Documents
+    Route::get('document-templates', [App\Http\Controllers\V1\DocumentTemplateController::class, 'index']);
+    Route::put('document-templates/{id}', [App\Http\Controllers\V1\DocumentTemplateController::class, 'update']);
+    Route::get('documents', [DocumentController::class, 'index']);
+    Route::post('documents', [DocumentController::class, 'generate']);
+    Route::get('documents/lookup', [DocumentController::class, 'lookup']);
+    Route::get('documents/pending-signed', [DocumentController::class, 'pendingSigned']);
+    Route::get('documents/{id}/print', [DocumentController::class, 'print']);
+    Route::get('documents/{id}/download', [DocumentController::class, 'download']);
+    Route::post('documents/{id}/reprint', [DocumentController::class, 'reprint']);
+    Route::get('documents/{id}/signers', [DocumentController::class, 'signers']);
+    Route::patch('documents/{id}/signers/{signerId}', [DocumentController::class, 'markSigner']);
+
+    // Signed Copies
+    Route::post('signed-copies', [App\Http\Controllers\V1\SignedCopyController::class, 'store']);
+    Route::get('signed-copies/{id}/download', [App\Http\Controllers\V1\SignedCopyController::class, 'download']);
+    Route::post('signed-copies/{id}/verify', [App\Http\Controllers\V1\SignedCopyController::class, 'verify']);
+    Route::post('signed-copies/{id}/reject', [App\Http\Controllers\V1\SignedCopyController::class, 'reject']);
+
+    // Reports
+});
