@@ -1,0 +1,261 @@
+<?php
+
+namespace App\Services;
+
+use App\Exceptions\BusinessException;
+use App\Models\GeneratedDocument;
+use App\Models\Loan;
+use App\Models\LoanProduct;
+use App\Models\Member;
+use Carbon\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
+class LoanService
+{
+    public function __construct(private SchedulePreview $schedule) {}
+
+    /**
+     * An application that is filled in but not stored, so the form can be previewed while typing.
+     *
+     * @param  array<string, mixed>  $data  validated input
+     */
+    public function draft(Member $member, array $data, ?Loan $loan = null): Loan
+    {
+        $product = LoanProduct::findOrFail($data['product_id']);
+        $principal = (float) $data['principal'];
+        $periods = (int) ($data['tenure_periods'] ?? $product->default_tenure_periods ?? 0);
+
+        if (! $product->is_active) {
+            throw new BusinessException('This loan product is not active.', 422);
+        }
+        if ($principal < (float) $product->min_amount || $principal > (float) $product->max_amount) {
+            throw new BusinessException('Loan amount must be between '.number_format((float) $product->min_amount).' and '.number_format((float) $product->max_amount).'.', 422);
+        }
+        if ($periods < 1) {
+            throw new BusinessException('Enter the number of instalments.', 422);
+        }
+
+        $totals = $this->schedule->build($product, $principal, $periods);
+        $start = Carbon::parse($data['loan_date']);
+        $loan ??= new Loan(['status' => 'draft', 'applied_on' => today()]);
+
+        $loan->fill([
+            'member_id' => $member->id,
+            'branch_id' => $member->branch_id,
+            'group_id' => $member->group_id,
+            'centre_id' => $member->group?->centre_id,
+            'product_id' => $product->id,
+            'product_snapshot' => $product->toArray(),
+            'principal' => $principal,
+            'tenure_periods' => $periods,
+            'interest_type' => $product->interest_type,
+            'interest_rate' => $product->interest_rate,
+            'installment_pattern' => $product->installment_pattern,
+            'repayment_frequency' => $product->default_repayment_frequency ?? 'weekly',
+            'total_interest' => $totals['total_interest'],
+            'total_payable' => $totals['total_payable'],
+            'loan_date' => $start,
+            'maturity_on' => SchedulePreview::dueDate($start, $product->default_repayment_frequency, $periods),
+            'purpose_text' => $data['purpose'] ?? null,
+            'amount_words' => $data['amount_words'] ?? null,
+            'place' => $data['place'] ?? null,
+        ]);
+        $loan->setRelation('member', $member);
+        $loan->setRelation('product', $product);
+        $loan->setRelation('witnesses', collect(['witness_1', 'witness_2'])
+            ->map(fn (string $key) => new \App\Models\LoanWitness(['name' => $data[$key] ?? '']))
+            ->filter(fn ($witness) => $witness->name !== null && $witness->name !== '')
+            ->values());
+
+        return $loan;
+    }
+
+    public function save(Member $member, array $data, int $userId, ?Loan $loan = null): Loan
+    {
+        if ($loan && $loan->status !== 'draft') {
+            throw new BusinessException('Only a draft application can be edited.');
+        }
+        if ($member->status !== 'ACTIVE') {
+            throw new BusinessException('Only an active member can apply for a loan.', 422);
+        }
+        $open = Loan::where('member_id', $member->id)->whereNotNull('active_key')->when($loan, fn ($q) => $q->whereKeyNot($loan->id));
+        if ($open->exists()) {
+            throw new BusinessException('This member already has an open loan.');
+        }
+
+        return DB::transaction(function () use ($member, $data, $userId, $loan) {
+            $isNew = $loan === null;
+            $draft = $this->draft($member, $data, $loan);
+            $witnesses = $draft->witnesses;
+            if ($isNew) {
+                $draft->loan_no = 'NEW-'.Str::uuid();
+                $draft->created_by = $userId;
+            }
+            // Force a new updated_at: a form printed before this edit is no longer valid.
+            $draft->updated_at = now();
+            $draft->save();
+            if ($isNew) {
+                $draft->update(['loan_no' => sprintf('L%06d', $draft->id)]);
+                $this->history($draft, 'draft', 'draft', $userId, 'Application created');
+            }
+
+            $draft->witnesses()->delete();
+            foreach ($witnesses as $order => $witness) {
+                $draft->witnesses()->create(['name' => $witness->name, 'sort_order' => $order]);
+            }
+
+            return $draft->load(['witnesses']);
+        });
+    }
+
+    /** The latest printed form, if it still matches the application. */
+    public function currentForm(Loan $loan): ?GeneratedDocument
+    {
+        $form = GeneratedDocument::where(['documentable_type' => Loan::class, 'documentable_id' => $loan->id])->latest('id')->first();
+
+        return $form && Carbon::parse($form->generated_at)->gte($loan->updated_at->startOfSecond()) ? $form : null;
+    }
+
+    public function submit(Loan $loan, int $userId): Loan
+    {
+        return $this->transition($loan, ['draft'], function (Loan $locked) use ($userId) {
+            $form = $this->currentForm($locked);
+            if (! $form || ! in_array($form->signed_status, ['uploaded', 'verified'], true)) {
+                throw new BusinessException('Print the form, get it signed and upload the signed copy first.');
+            }
+            $locked->approved_levels = 0;
+
+            return $this->move($locked, 'in_approval', $userId, 'Submitted for approval');
+        });
+    }
+
+    public function approve(Loan $loan, int $userId, ?string $remarks): Loan
+    {
+        return $this->transition($loan, ['in_approval'], function (Loan $locked) use ($userId, $remarks) {
+            if ((int) $locked->created_by === $userId) {
+                throw new BusinessException('You cannot approve an application you created.', 403);
+            }
+            if ($this->approvedBy($locked, $userId)) {
+                throw new BusinessException('You have already approved this application.', 403);
+            }
+            $level = $locked->approved_levels + 1;
+            $this->decide($locked, $userId, $level, 'approved', $remarks);
+            $locked->approved_levels = $level;
+
+            if ($level < Loan::APPROVAL_LEVELS) {
+                $locked->timestamps = false;
+                $locked->save();
+                $this->history($locked, 'in_approval', 'in_approval', $userId, "Approved at level {$level}");
+
+                return $locked;
+            }
+            $locked->approved_on = today();
+
+            return $this->move($locked, 'approved', $userId, 'Final approval');
+        });
+    }
+
+    public function reject(Loan $loan, int $userId, string $remarks): Loan
+    {
+        return $this->transition($loan, ['in_approval'], function (Loan $locked) use ($userId, $remarks) {
+            $this->decide($locked, $userId, $locked->approved_levels + 1, 'rejected', $remarks);
+
+            return $this->move($locked, 'rejected', $userId, $remarks);
+        });
+    }
+
+    public function sendBack(Loan $loan, int $userId, string $remarks): Loan
+    {
+        return $this->transition($loan, ['in_approval'], function (Loan $locked) use ($userId, $remarks) {
+            $this->decide($locked, $userId, $locked->approved_levels + 1, 'returned', $remarks);
+            $locked->approved_levels = 0;
+
+            return $this->move($locked, 'draft', $userId, 'Sent back: '.$remarks);
+        });
+    }
+
+    public function cancel(Loan $loan, int $userId, string $remarks): Loan
+    {
+        return $this->transition($loan, ['draft', 'in_approval', 'approved'], fn (Loan $locked) => $this->move($locked, 'cancelled', $userId, $remarks));
+    }
+
+    public function disburse(Loan $loan, int $userId, string $date): Loan
+    {
+        return $this->transition($loan, ['approved'], function (Loan $locked) use ($userId, $date) {
+            $start = Carbon::parse($date);
+            $product = (new LoanProduct)->forceFill($locked->product_snapshot);
+            $rows = $this->schedule->build($product, $locked->principal, $locked->tenure_periods)['rows'];
+
+            foreach ($rows as $row) {
+                $locked->installments()->create([
+                    'installment_no' => $row['period'],
+                    'due_date' => SchedulePreview::dueDate($start, $locked->repayment_frequency, $row['period']),
+                    'principal_due' => $row['principal'],
+                    'interest_due' => $row['interest'],
+                    'total_due' => $row['installment'],
+                    'status' => 'due',
+                ]);
+            }
+            $locked->disbursed_on = $start;
+            $locked->first_due_on = SchedulePreview::dueDate($start, $locked->repayment_frequency, 1);
+            $locked->maturity_on = SchedulePreview::dueDate($start, $locked->repayment_frequency, $locked->tenure_periods);
+
+            return $this->move($locked, 'disbursed', $userId, 'Disbursed');
+        });
+    }
+
+    /** Approvals since the last time the application was sent back. */
+    public function approvedBy(Loan $loan, int $userId): bool
+    {
+        $lastReturn = (int) $loan->approvals()->where('decision', 'returned')->max('id');
+
+        return $loan->approvals()->where('id', '>', $lastReturn)->where('decision', 'approved')->where('approver_user_id', $userId)->exists();
+    }
+
+    /** @param  list<string>  $from */
+    private function transition(Loan $loan, array $from, \Closure $action): Loan
+    {
+        return DB::transaction(function () use ($loan, $from, $action) {
+            // Locked so two people cannot act on the same level at once.
+            $locked = Loan::whereKey($loan->id)->lockForUpdate()->firstOrFail();
+            if (! in_array($locked->status, $from, true)) {
+                throw new BusinessException('This action is not allowed while the loan is '.str_replace('_', ' ', $locked->status).'.');
+            }
+
+            return $action($locked);
+        });
+    }
+
+    private function decide(Loan $loan, int $userId, int $level, string $decision, ?string $remarks): void
+    {
+        $loan->approvals()->create([
+            'level' => $level,
+            'approver_user_id' => $userId,
+            'decision' => $decision,
+            'remarks' => $remarks,
+            'decided_at' => today(),
+        ]);
+    }
+
+    private function move(Loan $loan, string $to, int $userId, string $reason): Loan
+    {
+        $from = $loan->status;
+        $loan->status = $to;
+        // Status changes must not make the printed form look outdated.
+        $loan->timestamps = $to === 'draft';
+        $loan->save();
+        $loan->timestamps = true;
+        $this->history($loan, $from, $to, $userId, $reason);
+
+        return $loan;
+    }
+
+    private function history(Loan $loan, string $from, string $to, int $userId, string $reason): void
+    {
+        DB::table('loan_status_history')->insert([
+            'loan_id' => $loan->id, 'from_status' => $from, 'to_status' => $to, 'reason' => $reason,
+            'changed_by' => $userId, 'changed_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+        ]);
+    }
+}
