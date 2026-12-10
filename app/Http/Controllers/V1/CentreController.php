@@ -1,0 +1,109 @@
+<?php
+
+namespace App\Http\Controllers\V1;
+
+use App\Http\Controllers\Controller;
+use App\Models\Centre;
+use App\Services\Access\BranchScope;
+use App\Traits\ActivityLogTrait;
+use App\Traits\ApiResponse;
+use Illuminate\Http\Request;
+use Illuminate\Routing\Controllers\HasMiddleware;
+use Illuminate\Routing\Controllers\Middleware;
+use Illuminate\Validation\Rule;
+
+class CentreController extends Controller implements HasMiddleware
+{
+    use ActivityLogTrait, ApiResponse;
+
+    public function __construct(private BranchScope $scope) {}
+
+    public static function middleware(): array
+    {
+        return [
+            new Middleware('permission:centres.view', only: ['index', 'show', 'leadership']),
+            new Middleware('permission:centres.create', only: ['store']),
+            new Middleware('permission:centres.edit', only: ['update']),
+            new Middleware('permission:centres.delete', only: ['destroy']),
+            new Middleware('permission:collections.view', only: ['collectionSheet']),
+        ];
+    }
+
+    public function index(Request $request)
+    {
+        $search = $request->string('search')->trim()->value();
+
+        return $this->success(Centre::with('branch:id,name')->withCount('groups')
+            ->whereIn('branch_id', $this->scope->ids())
+            ->when($search !== '', fn ($q) => $q->where(fn ($w) => $w->where('name', 'like', "%{$search}%")->orWhere('code', 'like', "%{$search}%")))
+            ->orderBy('code')
+            ->paginate(min($request->integer('per_page', 15), 100)), 'Centres retrieved');
+    }
+
+    public function show(string $id)
+    {
+        return $this->success($this->find($id), 'Centre retrieved');
+    }
+
+    public function store(Request $request)
+    {
+        $data = $this->validated($request);
+        $this->scope->ensure((int) $data['branch_id']);
+        $centre = Centre::create($data);
+        $this->logActivity('CREATE', 'Centre', "Created centre: {$centre->code}");
+
+        return $this->created($centre, 'Centre created');
+    }
+
+    public function update(Request $request, string $id)
+    {
+        $centre = $this->find($id);
+        $data = $this->validated($request, $centre);
+        $this->scope->ensure((int) $data['branch_id']);
+        abort_if((int) $data['branch_id'] !== (int) $centre->branch_id && $centre->groups()->exists(), 409, 'A centre with groups cannot move to another branch.');
+        $centre->update($data);
+        $this->logActivity('UPDATE', 'Centre', "Updated centre: {$centre->code}");
+
+        return $this->success($centre, 'Centre updated');
+    }
+
+    public function destroy(string $id)
+    {
+        $centre = $this->find($id);
+        abort_if($centre->groups()->exists(), 409, 'This centre still has groups.');
+        $centre->delete();
+        $this->logActivity('DELETE', 'Centre', "Deleted centre: {$centre->code}");
+
+        return $this->success(message: 'Centre deleted');
+    }
+
+    public function collectionSheet(string $id)
+    {
+        return $this->error('Collection sheets are not built yet.', 501);
+    }
+
+    public function leadership(string $id)
+    {
+        return $this->error('Leadership terms are not built yet.', 501);
+    }
+
+    private function validated(Request $request, ?Centre $centre = null): array
+    {
+        return $request->validate([
+            'branch_id' => ['required', 'integer', 'exists:branches,id'],
+            'code' => ['required', 'string', 'max:30', Rule::unique('centres', 'code')->ignore($centre?->id)],
+            'name' => ['required', 'string', 'max:120'],
+            'village' => ['nullable', 'string', 'max:120'],
+            'formed_on' => ['required', 'date', 'before_or_equal:today'],
+            'is_active' => ['sometimes', 'boolean'],
+        ]);
+    }
+
+    private function find(string $id): Centre
+    {
+        $centre = Centre::findOrFail($id);
+        $this->scope->ensure((int) $centre->branch_id);
+
+        return $centre;
+    }
+}
