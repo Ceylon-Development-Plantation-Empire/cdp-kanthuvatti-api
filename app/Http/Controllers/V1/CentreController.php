@@ -22,7 +22,7 @@ class CentreController extends Controller implements HasMiddleware
     public static function middleware(): array
     {
         return [
-            new Middleware('permission:centres.view', only: ['index', 'show', 'leadership']),
+            new Middleware('permission:centres.view', only: ['index', 'show']),
             new Middleware('permission:centres.create', only: ['store']),
             new Middleware('permission:centres.edit', only: ['update']),
             new Middleware('permission:centres.delete', only: ['destroy']),
@@ -85,11 +85,6 @@ class CentreController extends Controller implements HasMiddleware
     public function collectionSheet(string $id)
     {
         return $this->error('Collection sheets are not built yet.', 501);
-    }
-
-    public function leadership(string $id)
-    {
-        return $this->error('Leadership terms are not built yet.', 501);
     }
 
     private function recordOfficer(Centre $centre, int $by): void

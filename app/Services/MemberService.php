@@ -7,6 +7,7 @@ use App\Models\Group;
 use App\Models\Loan;
 use App\Models\Member;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 
@@ -65,6 +66,43 @@ class MemberService
             throw new BusinessException('This member is part of a group loan that is still open and cannot be deleted.');
         }
         $member->delete();
+    }
+
+    public function join(Member $member, Group $group, string $on, int $userId): void
+    {
+        if ((int) $member->group_id === (int) $group->id && $member->status === 'ACTIVE') {
+            throw new BusinessException('This member is already in the group.');
+        }
+        $this->assertNoOpenLoan($member);
+
+        DB::transaction(function () use ($member, $group, $on) {
+            app(LeadershipService::class)->endAll($member->id, Carbon::parse($on));
+            $member->forceFill(['group_id' => $group->id, 'branch_id' => $group->branch_id, 'joined_group_on' => $on, 'status' => 'ACTIVE'])->save();
+            $this->recordGroup($member);
+        });
+    }
+
+    /** Membership history is kept; only the open row is closed. */
+    public function exit(Member $member, string $on, string $reason): void
+    {
+        if ($member->status === 'EXITED') {
+            throw new BusinessException('This member has already left.');
+        }
+        $this->assertNoOpenLoan($member);
+
+        DB::transaction(function () use ($member, $on, $reason) {
+            app(LeadershipService::class)->endAll($member->id, Carbon::parse($on));
+            DB::table('group_memberships')->where('member_id', $member->id)->whereNull('left_on')
+                ->update(['left_on' => $on, 'exit_reason' => $reason, 'updated_at' => now()]);
+            $member->forceFill(['status' => 'EXITED'])->save();
+        });
+    }
+
+    private function assertNoOpenLoan(Member $member): void
+    {
+        if (Loan::withoutGlobalScope('branch_scope')->where('member_id', $member->id)->whereNotNull('active_key')->exists()) {
+            throw new BusinessException('This member has an open loan.');
+        }
     }
 
     public function photoPath(Member $member, string $type): ?string

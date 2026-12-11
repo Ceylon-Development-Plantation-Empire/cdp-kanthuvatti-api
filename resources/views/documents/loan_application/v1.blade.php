@@ -104,7 +104,7 @@
         <table><tr>
             <td class="sign">{{ $l('sign_member') }}</td>
             <td class="sign">{{ $l('sign_husband') }}</td>
-            <td class="sign">{{ $l('sign_leader') }}</td>
+            <td class="sign">{{ $loan['centre_leader_name'] ?? '' }}<br>{{ $l('sign_leader') }}</td>
         </tr></table>
     </td></tr>
 </table>

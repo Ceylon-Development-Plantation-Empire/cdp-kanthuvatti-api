@@ -13,7 +13,7 @@ final class Permissions
             'members.view', 'members.create', 'members.edit', 'members.delete', 'members.export',
             'members.aadhaar.view_full', 'members.bank.view_full',
         ],
-        'Groups' => ['groups.view', 'groups.create', 'groups.edit', 'groups.delete', 'groups.members.manage'],
+        'Groups' => ['groups.view', 'groups.create', 'groups.edit', 'groups.delete', 'groups.members.manage', 'groups.leadership.manage'],
         'Centres' => ['centres.view', 'centres.create', 'centres.edit', 'centres.delete'],
         'Loans' => [
             'loans.view', 'loans.create', 'loans.edit', 'loans.submit', 'loans.approve.level1', 'loans.approve.level2', 'loans.approve.level3', 'loans.reject',

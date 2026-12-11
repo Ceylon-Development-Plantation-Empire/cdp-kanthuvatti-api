@@ -5,6 +5,8 @@ namespace App\Http\Controllers\V1;
 use App\Http\Controllers\Controller;
 use App\Models\Centre;
 use App\Models\Group;
+use App\Models\Member;
+use App\Services\MemberService;
 use App\Services\Access\BranchScope;
 use App\Traits\ActivityLogTrait;
 use App\Traits\ApiResponse;
@@ -22,7 +24,7 @@ class GroupController extends Controller implements HasMiddleware
     public static function middleware(): array
     {
         return [
-            new Middleware('permission:groups.view', only: ['index', 'show', 'repaymentSettingHistory', 'leadership', 'leadershipAsOf', 'attendance']),
+            new Middleware('permission:groups.view', only: ['index', 'show', 'repaymentSettingHistory', 'attendance']),
             new Middleware('permission:groups.create', only: ['store']),
             new Middleware('permission:groups.edit', only: ['update', 'updateRepaymentSettings']),
             new Middleware('permission:groups.delete', only: ['destroy']),
@@ -86,24 +88,33 @@ class GroupController extends Controller implements HasMiddleware
         return $this->error('Repayment settings are not built yet.', 501);
     }
 
-    public function addMember(string $id)
+    /** Moves an existing member into this group; a member who had left comes back. */
+    public function addMember(Request $request, string $id, MemberService $members)
     {
-        return $this->error('Add members through member registration.', 501);
+        $group = $this->find($id);
+        $data = $request->validate([
+            'member_id' => ['required', 'integer'],
+            'joined_on' => ['required', 'date_format:Y-m-d', 'before_or_equal:today'],
+        ]);
+        $member = Member::findOrFail($data['member_id']);
+        $members->join($member, $group, $data['joined_on'], $request->user()->id);
+        $this->logActivity('ADD_MEMBER', 'Group', "Added member {$member->member_no} to group {$group->code}", $data);
+
+        return $this->success(['member_id' => $member->id, 'group_id' => $group->id], 'Member added');
     }
 
-    public function exitMember(string $id, string $memberId)
+    public function exitMember(Request $request, string $id, string $memberId, MemberService $members)
     {
-        return $this->error('Member exit is not built yet.', 501);
-    }
+        $group = $this->find($id);
+        $data = $request->validate([
+            'left_on' => ['required', 'date_format:Y-m-d', 'before_or_equal:today'],
+            'reason' => ['required', 'string', 'max:500'],
+        ]);
+        $member = Member::where('group_id', $group->id)->findOrFail($memberId);
+        $members->exit($member, $data['left_on'], $data['reason']);
+        $this->logActivity('EXIT_MEMBER', 'Group', "Member {$member->member_no} left group {$group->code}", $data);
 
-    public function leadership(string $id)
-    {
-        return $this->error('Leadership terms are not built yet.', 501);
-    }
-
-    public function leadershipAsOf(string $id)
-    {
-        return $this->error('Leadership terms are not built yet.', 501);
+        return $this->success(['member_id' => $member->id], 'Member exited');
     }
 
     public function attendance(string $id)

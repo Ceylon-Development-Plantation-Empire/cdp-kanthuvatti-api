@@ -66,7 +66,7 @@ class MemberController extends Controller implements HasMiddleware
     {
         $member = $this->find($id);
 
-        return $this->success([...(new MemberResource($member))->resolve(), 'repayment_record' => app(RepaymentRecordService::class)->for($member->id)], 'Member retrieved');
+        return $this->success([...(new MemberResource($member))->resolve(), 'repayment_record' => app(RepaymentRecordService::class)->for($member->id), 'leadership' => app(\App\Services\LeadershipService::class)->ofMember($member->id)], 'Member retrieved');
     }
 
     public function store(SaveMemberRequest $request)

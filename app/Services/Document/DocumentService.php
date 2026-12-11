@@ -65,7 +65,7 @@ class DocumentService
                 foreach (array_filter([
                     'member' => $member->name_ta,
                     'co_signer' => $member->nominee?->name_ta,
-                    'centre_leader' => '-',
+                    'centre_leader' => $data['loan']['centre_leader_name'] ?: '-',
                     'witness_1' => $witnesses->get(0) ?: '-',
                     'witness_2' => $witnesses->get(1) ?: '-',
                 ]) as $role => $name) {
@@ -174,7 +174,8 @@ class DocumentService
                 'branch_name' => $member->branch?->name ?? '',
                 'centre_name' => $member->group?->centre?->name ?? '',
                 'group_code' => $member->group?->code ?? '',
-                'centre_leader_name' => '',
+                // The leader on the day of printing; the snapshot keeps this name.
+                'centre_leader_name' => $member->group?->centre ? app(\App\Services\LeadershipService::class)->leaderName($member->group->centre, today(), $locale) : '',
                 'product_name' => $product ? ($locale === 'ta' && $product->name_ta ? $product->name_ta : $product->name_en) : '',
                 'tenure_periods' => $periods ?: '',
                 'principal_formatted' => $money($principal),

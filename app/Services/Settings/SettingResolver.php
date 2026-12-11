@@ -32,6 +32,7 @@ class SettingResolver
             'auth.lock_minutes' => [15, ['integer', 'min:1', 'max:10080']],
             'loan.submit_requires_verified_copy' => [true, ['boolean']],
             'loan.creator_may_disburse' => [false, ['boolean']],
+            'leadership.roles' => [['leader', 'deputy'], ['array', 'min:1'], ['string', 'max:30', 'distinct']],
             'working.weekend_days' => [['saturday', 'sunday'], ['array', 'max:6'], ['in:sunday,monday,tuesday,wednesday,thursday,friday,saturday', 'distinct']],
             'collection.entry_window_working_days' => [5, ['integer', 'min:0', 'max:60']],
             'repayment_record.watch_covered_weeks' => [1, ['integer', 'min:1']],

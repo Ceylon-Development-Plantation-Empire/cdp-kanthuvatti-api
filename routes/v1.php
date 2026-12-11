@@ -15,6 +15,7 @@ use App\Http\Controllers\V1\DocumentTypeController;
 use App\Http\Controllers\V1\GroupController;
 use App\Http\Controllers\V1\GroupLoanController;
 use App\Http\Controllers\V1\ImportController;
+use App\Http\Controllers\V1\LeadershipController;
 use App\Http\Controllers\V1\LoanConfigController;
 use App\Http\Controllers\V1\LoanController;
 use App\Http\Controllers\V1\LoanProductController;
@@ -182,14 +183,16 @@ Route::middleware(['auth:api', 'account.active', 'password.changed'])->prefix('v
     Route::get('groups/{id}/repayment-settings/history', [GroupController::class, 'repaymentSettingHistory']);
     Route::post('groups/{id}/members', [GroupController::class, 'addMember']);
     Route::post('groups/{id}/members/{memberId}/exit', [GroupController::class, 'exitMember']);
-    Route::get('groups/{id}/leadership', [GroupController::class, 'leadership']);
-    Route::get('groups/{id}/leadership/as-of', [GroupController::class, 'leadershipAsOf']);
+    Route::get('groups/{id}/leadership', [LeadershipController::class, 'group']);
+    Route::get('groups/{id}/leadership/as-of', [LeadershipController::class, 'groupAsOf']);
+    Route::post('groups/{id}/leadership', [LeadershipController::class, 'changeGroup']);
     Route::get('groups/{id}/attendance', [GroupController::class, 'attendance']);
 
     // Centres
     Route::apiResource('centres', App\Http\Controllers\V1\CentreController::class);
     Route::get('centres/{id}/collection-sheet', [CentreController::class, 'collectionSheet']);
-    Route::get('centres/{id}/leadership', [CentreController::class, 'leadership']);
+    Route::get('centres/{id}/leadership', [LeadershipController::class, 'centre']);
+    Route::post('centres/{id}/leadership', [LeadershipController::class, 'changeCentre']);
 
     // System Notifications
     Route::prefix('notifications')->group(function () {
