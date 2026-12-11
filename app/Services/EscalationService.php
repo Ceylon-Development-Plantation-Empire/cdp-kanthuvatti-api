@@ -165,7 +165,7 @@ class EscalationService
     }
 
     /** Centres that had money due on a day and have no entered sheet for that week. */
-    private function notEntered(): array
+    public function notEntered(): array
     {
         $from = today()->subDays($this->settings->get('notifications.lookback_days'))->toDateString();
         $due = DB::table('loan_installments as i')->join('loans as l', 'l.id', '=', 'i.loan_id')->join('centres as c', 'c.id', '=', 'l.centre_id')

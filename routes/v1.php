@@ -230,6 +230,9 @@ Route::middleware(['auth:api', 'account.active', 'password.changed'])->prefix('v
     Route::post('data-import/{type}', [App\Http\Controllers\V1\DataTransferController::class, 'validateFile']);
     Route::get('exports/{entity}', [App\Http\Controllers\V1\DataTransferController::class, 'export']);
 
+    Route::get('dashboard', [App\Http\Controllers\V1\DashboardController::class, 'index']);
+    Route::get('dashboard/centre/{id}', [App\Http\Controllers\V1\DashboardController::class, 'centre']);
+
     // Members
     Route::get('lookups', App\Http\Controllers\V1\LookupController::class);
     Route::get('members', [MemberController::class, 'index']);
