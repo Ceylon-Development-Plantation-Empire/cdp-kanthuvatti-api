@@ -25,6 +25,7 @@ class User extends Authenticatable implements JWTSubject, MustVerifyEmail
         'password',
         'user_type',
         'employee_id',
+        'reporting_manager_id',
         'is_active',
         'can_login',
         'last_login_at',

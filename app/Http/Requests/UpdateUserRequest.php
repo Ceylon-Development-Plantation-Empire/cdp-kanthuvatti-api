@@ -28,6 +28,7 @@ class UpdateUserRequest extends FormRequest
         $employeeId = $userObj?->employee_id ?? 'NULL';
 
         return [
+            'reporting_manager_id' => ['nullable', 'integer', 'exists:users,id', new \App\Rules\ReportingManager((int) $this->route('user'))],
             'name' => 'sometimes|string|max:255',
             'username' => 'sometimes|string|max:255|unique:users,username,'.$id,
             'email' => 'nullable|email|max:255|unique:users,email,'.$id,

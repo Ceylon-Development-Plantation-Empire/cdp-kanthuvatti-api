@@ -35,7 +35,7 @@ class LoanController extends Controller implements HasMiddleware
             new Middleware('permission:loans.reject', only: ['reject']),
             new Middleware('permission:loans.send_back', only: ['sendBack']),
             new Middleware('permission:loans.fees.collect', only: ['collectFee']),
-            new Middleware('permission:collections.create', only: ['pay']),
+            new Middleware('permission:collections.direct_payment', only: ['pay']),
             new Middleware('permission:loans.disburse', only: ['disburse']),
             new Middleware('permission:loans.reschedule', only: ['reschedule']),
             new Middleware('permission:loans.cancel', only: ['cancel']),
@@ -90,6 +90,7 @@ class LoanController extends Controller implements HasMiddleware
             'can_approve' => $waiting && (int) $loan->created_by !== $user->id && ! $this->loans->approvedBy($loan, $user->id)
                 && (bool) app(\App\Services\ApprovalService::class)->mayDecide($loan, $user),
             'form_status' => $form?->signed_status,
+            'member_repayment_record' => app(\App\Services\Collection\RepaymentRecordService::class)->for((int) $loan->member_id),
             'installments' => $loan->installments->map(fn ($i) => [
                 'installment_no' => $i->installment_no,
                 'due_date' => substr((string) $i->due_date, 0, 10),
@@ -164,9 +165,10 @@ class LoanController extends Controller implements HasMiddleware
 
     public function approve(Request $request, string $id)
     {
-        $remarks = $request->validate(['remarks' => ['nullable', 'string', 'max:500']])['remarks'] ?? null;
+        $data = $request->validate(['remarks' => ['nullable', 'string', 'max:500'], 'acknowledged' => ['nullable', 'boolean']]);
+        $loan = $this->loans->approve($this->find($id), $request->user()->id, $data['remarks'] ?? null, (bool) ($data['acknowledged'] ?? false));
 
-        return $this->moved($this->loans->approve($this->find($id), $request->user()->id, $remarks), 'APPROVE', 'Approved');
+        return $this->moved($loan, 'APPROVE', 'Approved');
     }
 
     public function reject(Request $request, string $id)
@@ -208,8 +210,9 @@ class LoanController extends Controller implements HasMiddleware
         $data = $request->validate([
             'amount' => ['required', 'numeric', 'decimal:0,2', 'min:0.01'],
             'paid_on' => ['required', 'date', 'before_or_equal:today'],
+            'idempotency_key' => ['required', 'string', 'max:100'],
         ]);
-        $loan = $this->loans->pay($this->find($id), (string) $data['amount'], $data['paid_on'], $request->user()->id);
+        $loan = $this->loans->pay($this->find($id), (string) $data['amount'], $data['paid_on'], $request->user()->id, $data['idempotency_key']);
 
         return $this->moved($loan, 'PAYMENT', 'Payment recorded');
     }

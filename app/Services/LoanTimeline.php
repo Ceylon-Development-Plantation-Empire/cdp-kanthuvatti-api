@@ -11,7 +11,7 @@ use Illuminate\Support\Facades\DB;
 /** Who did what to a loan and how long it waited. Information only: nothing here acts on its own. */
 class LoanTimeline
 {
-    public function __construct(private ApprovalService $approvals) {}
+    public function __construct(private ApprovalService $approvals, private WorkingDays $workingDays) {}
 
     /** @return array{stages: list<array<string, mixed>>, waiting: ?array<string, mixed>} */
     public function for(Loan $loan): array
@@ -69,7 +69,7 @@ class LoanTimeline
         }
         // Since submission or the previous approval, whichever came last.
         $since = Carbon::parse(DB::table('loan_status_history')->where('loan_id', $loan->id)->max('changed_at'));
-        $days = (int) $since->diffInDays(now());
+        $days = $this->workingDays->between($since, today(), (int) $loan->branch_id);
 
         return [
             'level_no' => $level->level_no, 'level' => $level->name, 'since' => $since->toIso8601String(),

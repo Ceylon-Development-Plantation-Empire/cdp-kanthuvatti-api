@@ -10,6 +10,8 @@ use App\Models\LoanPayment;
 use App\Models\LoanProduct;
 use App\Models\Member;
 use App\Models\RepaymentPlan;
+use App\Services\Collection\PaymentService;
+use App\Services\Collection\RepaymentRecordService;
 use App\Services\Settings\SettingResolver;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -22,6 +24,8 @@ class LoanService
         private NumberGenerator $numbers,
         private ApprovalService $approvals,
         private SettingResolver $settings,
+        private PaymentService $payments,
+        private RepaymentRecordService $records,
     ) {}
 
     /**
@@ -135,9 +139,9 @@ class LoanService
         });
     }
 
-    public function approve(Loan $loan, int $userId, ?string $remarks): Loan
+    public function approve(Loan $loan, int $userId, ?string $remarks, bool $acknowledged = false): Loan
     {
-        return $this->transition($loan, ['in_approval'], function (Loan $locked) use ($userId, $remarks) {
+        return $this->transition($loan, ['in_approval'], function (Loan $locked) use ($userId, $remarks, $acknowledged) {
             if ((int) $locked->created_by === $userId) {
                 throw new BusinessException('You cannot approve an application you created.', 403);
             }
@@ -145,7 +149,11 @@ class LoanService
                 throw new BusinessException('You have already approved this application.', 403);
             }
             $level = $this->approvals->levelFor($locked, $userId);
-            $this->decide($locked, $userId, $level->level_no, 'approved', $remarks);
+            $risky = $this->records->for((int) $locked->member_id)['status'] !== 'GOOD';
+            if ($risky && $this->settings->get('loan.require_risk_acknowledgement', ['branch_id' => $locked->branch_id]) && (! $acknowledged || ! $remarks)) {
+                throw new BusinessException('Read the member\'s repayment record, tick the acknowledgement and write remarks before approving.', 422);
+            }
+            $this->decide($locked, $userId, $level->level_no, 'approved', $remarks, $risky && $acknowledged);
             $locked->approved_levels++;
 
             if ($this->approvals->next($locked)) {
@@ -207,10 +215,14 @@ class LoanService
                 ]);
             }
             // An up-front fee is collected before pay-out, so paying out records it as received.
-            if (($locked->config_snapshot['fee_collect'] ?? null) === 'upfront' && $locked->documentation_fee > 0) {
-                LoanPayment::create(['loan_id' => $locked->id, 'amount' => $locked->documentation_fee, 'paid_on' => $start, 'received_by' => $userId]);
-            }
+            $fee = PaymentService::money($locked->getRawOriginal('documentation_fee'));
             $locked->disbursed_on = $start;
+            if (($locked->config_snapshot['fee_collect'] ?? null) === 'upfront' && $fee->isGreaterThan(0)) {
+                $this->payments->record($locked, $fee, [
+                    'payment_type' => 'upfront_fee', 'collected_on' => $start->toDateString(), 'collected_by' => $userId,
+                    'entered_by' => $userId, 'payer_member_id' => $locked->member_id,
+                ]);
+            }
             $locked->first_due_on = SchedulePreview::dueDate($start, $locked->repayment_frequency, 1);
             $locked->maturity_on = SchedulePreview::dueDate($start, $locked->repayment_frequency, $locked->tenure_periods);
 
@@ -239,43 +251,25 @@ class LoanService
         }
     }
 
-    /** Money received goes to the oldest instalment first: fee, then interest, then principal. */
-    public function pay(Loan $loan, string $amount, string $date, int $userId): Loan
+    /** A payment typed in directly, outside a collection sheet. The same key never records twice. */
+    public function pay(Loan $loan, string $amount, string $date, int $userId, string $key): Loan
     {
-        return $this->transition($loan, ['disbursed'], function (Loan $locked) use ($amount, $date, $userId) {
-            $cents = fn (mixed $value) => (int) round((float) $value * 100);
-            $left = $cents($amount);
-            $rows = $locked->installments()->where('status', '!=', 'paid')->get();
-            $owed = $rows->sum(fn ($i) => $cents($i->total_due) - $cents($i->fee_paid) - $cents($i->interest_paid) - $cents($i->principal_paid));
-            if ($left > $owed) {
-                throw new BusinessException(__('Only :amount is still owed on this loan.', ['amount' => number_format($owed / 100, 2, '.', '')]), 422);
-            }
-            LoanPayment::create(['loan_id' => $locked->id, 'amount' => $amount, 'paid_on' => $date, 'received_by' => $userId]);
-
-            foreach ($rows as $row) {
-                if ($left === 0) {
-                    break;
-                }
-                $open = 0;
-                foreach (['fee', 'interest', 'principal'] as $part) {
-                    $due = $cents($row->{"{$part}_due"}) - $cents($row->{"{$part}_paid"});
-                    $take = min($due, $left);
-                    $row->{"{$part}_paid"} = ($cents($row->{"{$part}_paid"}) + $take) / 100;
-                    $left -= $take;
-                    $open += $due - $take;
-                }
-                if ($open === 0) {
-                    $row->status = 'paid';
-                    $row->settled_on = $date;
-                }
-                $row->save();
+        $key = "direct:{$key}";
+        if ($first = LoanPayment::where('idempotency_key', $key)->first()) {
+            if ((int) $first->loan_id !== $loan->id) {
+                throw new BusinessException('This idempotency key was used for another loan.');
             }
 
-            if (! $locked->installments()->where('status', '!=', 'paid')->exists()) {
-                $locked->closed_on = $date;
+            return $loan->refresh();
+        }
 
-                return $this->move($locked, 'closed', $userId, 'Fully repaid');
-            }
+        return $this->transition($loan, ['disbursed'], function (Loan $locked) use ($amount, $date, $userId, $key) {
+            $this->payments->record($locked, PaymentService::money($amount), [
+                'payment_type' => 'repayment', 'collected_on' => $date, 'collected_by' => $userId, 'entered_by' => $userId,
+                'payer_member_id' => $locked->member_id, 'idempotency_key' => $key,
+            ]);
+            $this->payments->closeIfRepaid($locked, $date, $userId);
+            $this->records->refresh([$locked->member_id]);
 
             return $locked;
         });
@@ -313,13 +307,14 @@ class LoanService
         });
     }
 
-    private function decide(Loan $loan, int $userId, int $level, string $decision, ?string $remarks): void
+    private function decide(Loan $loan, int $userId, int $level, string $decision, ?string $remarks, bool $acknowledged = false): void
     {
         $loan->approvals()->create([
             'level' => $level,
             'approver_user_id' => $userId,
             'decision' => $decision,
             'remarks' => $remarks,
+            'risk_acknowledged' => $acknowledged,
             'decided_at' => now(),
         ]);
     }

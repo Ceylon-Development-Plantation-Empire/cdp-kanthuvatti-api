@@ -67,15 +67,15 @@ class GroupLoanService
      * Approve, reject or send back every member loan at once. Each gets its own approval record under
      * the same rules, and if one of them is refused none changes.
      */
-    public function decide(GroupLoan $groupLoan, string $action, int $userId, ?string $remarks): void
+    public function decide(GroupLoan $groupLoan, string $action, int $userId, ?string $remarks, bool $acknowledged = false): void
     {
-        DB::transaction(function () use ($groupLoan, $action, $userId, $remarks) {
+        DB::transaction(function () use ($groupLoan, $action, $userId, $remarks, $acknowledged) {
             $loans = $groupLoan->loans()->whereNotIn('status', ['rejected', 'cancelled'])->lockForUpdate()->get();
             if ($loans->isEmpty() || $loans->contains(fn ($loan) => $loan->status !== 'in_approval') || $loans->unique('approved_levels')->count() !== 1) {
                 throw new BusinessException('Every member loan must be waiting at the same approval level.');
             }
             foreach ($loans as $loan) {
-                $this->loans->{$action}($loan, $userId, $remarks);
+                $this->loans->{$action}($loan, $userId, $remarks, ...($action === 'approve' ? [$acknowledged] : []));
             }
         });
     }

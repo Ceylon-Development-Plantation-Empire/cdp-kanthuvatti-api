@@ -23,7 +23,7 @@ final class Permissions
         'Schemes' => ['schemes.view', 'schemes.manage'],
         'Collections' => [
             'collections.view', 'collections.create', 'collections.handover', 'collections.verify',
-            'collections.reverse',
+            'collections.reverse', 'collections.backdate', 'collections.direct_payment',
         ],
         'Documents' => [
             'documents.view', 'documents.print', 'documents.reprint', 'documents.download',
@@ -36,6 +36,8 @@ final class Permissions
         'Settings' => ['settings.manage'],
         'Users' => ['users.sessions.revoke'],
         'Approvals' => ['approvals.configure'],
+        'Notification Rules' => ['notifications.configure'],
+        'Repayment Records' => ['members.repayment_record.remark'],
         'Records' => ['records.restore', 'records.delete_permanent'],
     ];
 }

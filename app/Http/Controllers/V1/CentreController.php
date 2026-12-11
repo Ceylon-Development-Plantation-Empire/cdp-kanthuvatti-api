@@ -10,6 +10,7 @@ use App\Traits\ApiResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controllers\HasMiddleware;
 use Illuminate\Routing\Controllers\Middleware;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
 class CentreController extends Controller implements HasMiddleware
@@ -50,6 +51,7 @@ class CentreController extends Controller implements HasMiddleware
         $data = $this->validated($request);
         $this->scope->ensure((int) $data['branch_id']);
         $centre = Centre::create($data);
+        $this->recordOfficer($centre, $request->user()->id);
         $this->logActivity('CREATE', 'Centre', "Created centre: {$centre->code}");
 
         return $this->created($centre, 'Centre created');
@@ -62,6 +64,9 @@ class CentreController extends Controller implements HasMiddleware
         $this->scope->ensure((int) $data['branch_id']);
         abort_if((int) $data['branch_id'] !== (int) $centre->branch_id && $centre->groups()->exists(), 409, 'A centre with groups cannot move to another branch.');
         $centre->update($data);
+        if ($centre->wasChanged('field_officer_user_id')) {
+            $this->recordOfficer($centre, $request->user()->id);
+        }
         $this->logActivity('UPDATE', 'Centre', "Updated centre: {$centre->code}");
 
         return $this->success($centre, 'Centre updated');
@@ -87,6 +92,18 @@ class CentreController extends Controller implements HasMiddleware
         return $this->error('Leadership terms are not built yet.', 501);
     }
 
+    private function recordOfficer(Centre $centre, int $by): void
+    {
+        DB::table('centre_officer_assignments')->where('centre_id', $centre->id)->whereNull('assigned_to')
+            ->update(['assigned_to' => today()->toDateString(), 'updated_at' => now()]);
+        if ($centre->field_officer_user_id) {
+            DB::table('centre_officer_assignments')->insert([
+                'centre_id' => $centre->id, 'user_id' => $centre->field_officer_user_id, 'assigned_from' => today()->toDateString(),
+                'assigned_by' => $by, 'created_at' => now(), 'updated_at' => now(),
+            ]);
+        }
+    }
+
     private function validated(Request $request, ?Centre $centre = null): array
     {
         return $request->validate([
@@ -95,6 +112,7 @@ class CentreController extends Controller implements HasMiddleware
             'name' => ['required', 'string', 'max:120'],
             'village' => ['nullable', 'string', 'max:120'],
             'formed_on' => ['required', 'date', 'before_or_equal:today'],
+            'field_officer_user_id' => ['nullable', 'integer', Rule::exists('users', 'id')->where('is_active', true)],
             'is_active' => ['sometimes', 'boolean'],
         ]);
     }

@@ -55,6 +55,7 @@ class GroupLoanController extends Controller implements HasMiddleware
                     'id' => $loan->id, 'loan_no' => $loan->loan_no, 'member_name' => Localized::name($loan->member), 'member_no' => $loan->member?->member_no,
                     'status' => $loan->status, 'principal' => $loan->principal, 'interest' => $loan->total_interest,
                     'documentation_fee' => $loan->documentation_fee, 'payable' => (string) $payable,
+                    'repayment_status' => app(\App\Services\Collection\RepaymentRecordService::class)->for((int) $loan->member_id)['status'],
                     'collected' => (string) $collected, 'outstanding' => (string) $payable->minus($collected),
                     'unpaid' => $loan->installments->filter(fn ($i) => $i->status !== 'paid' && substr((string) $i->due_date, 0, 10) < today()->toDateString())->count(),
                 ];
@@ -112,7 +113,7 @@ class GroupLoanController extends Controller implements HasMiddleware
     private function decide(Request $request, string $id, string $action, ?string $remarks, string $done)
     {
         $groupLoan = GroupLoan::findOrFail($id);
-        $this->groupLoans->decide($groupLoan, $action, $request->user()->id, $remarks);
+        $this->groupLoans->decide($groupLoan, $action, $request->user()->id, $remarks, $request->boolean('acknowledged'));
         $this->logActivity(strtoupper($action), 'GroupLoan', "{$done}: {$groupLoan->group_loan_no}", ['remarks' => $remarks]);
 
         return $this->success(['id' => $groupLoan->id], $done);

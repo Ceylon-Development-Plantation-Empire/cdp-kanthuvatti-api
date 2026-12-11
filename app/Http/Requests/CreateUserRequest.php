@@ -24,6 +24,7 @@ class CreateUserRequest extends FormRequest
     public function rules(): array
     {
         return [
+            'reporting_manager_id' => ['nullable', 'integer', 'exists:users,id', new \App\Rules\ReportingManager(null)],
             'name' => 'required|string|max:255',
             'username' => 'required_if:user_type,admin|nullable|string|max:255|unique:users,username',
             'email' => 'nullable|email|max:255|unique:users,email',

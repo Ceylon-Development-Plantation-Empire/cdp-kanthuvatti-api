@@ -7,6 +7,9 @@ use App\Http\Requests\SaveMemberRequest;
 use App\Http\Resources\MemberResource;
 use App\Models\Group;
 use App\Models\Member;
+use App\Services\Access\AccessContext;
+use App\Services\Collection\RepaymentRecordService;
+use Illuminate\Support\Facades\DB;
 use App\Services\Access\BranchScope;
 use App\Services\MemberService;
 use App\Support\SensitiveValue;
@@ -28,7 +31,8 @@ class MemberController extends Controller implements HasMiddleware
     public static function middleware(): array
     {
         return [
-            new Middleware('permission:members.view', only: ['index', 'show', 'photo', 'eligibility', 'scoreHistory']),
+            new Middleware('permission:members.view', only: ['index', 'show', 'photo', 'eligibility', 'scoreHistory', 'repaymentRecord']),
+            new Middleware('permission:members.repayment_record.remark', only: ['remark']),
             new Middleware('permission:members.create', only: ['store']),
             new Middleware('permission:members.edit', only: ['update']),
             new Middleware('permission:members.delete', only: ['destroy']),
@@ -60,7 +64,9 @@ class MemberController extends Controller implements HasMiddleware
 
     public function show(string $id)
     {
-        return $this->success(new MemberResource($this->find($id)), 'Member retrieved');
+        $member = $this->find($id);
+
+        return $this->success([...(new MemberResource($member))->resolve(), 'repayment_record' => app(RepaymentRecordService::class)->for($member->id)], 'Member retrieved');
     }
 
     public function store(SaveMemberRequest $request)
@@ -118,6 +124,23 @@ class MemberController extends Controller implements HasMiddleware
         abort_unless($path && Storage::disk('private')->exists($path), 404, 'Photo not found');
 
         return Storage::disk('private')->response($path);
+    }
+
+    public function repaymentRecord(string $id, RepaymentRecordService $records)
+    {
+        return $this->success($records->for($this->find($id)->id), 'Repayment record retrieved');
+    }
+
+    /** A manual remark, optionally with a flag. Remarks are only added, so the history stays. */
+    public function remark(Request $request, string $id, RepaymentRecordService $records)
+    {
+        $member = $this->find($id);
+        $data = $request->validate(['flag' => ['nullable', 'in:GOOD,WATCH,HIGH_RISK'], 'reason' => ['required', 'string', 'max:500']]);
+        AccessContext::assertWritable((int) $member->branch_id);
+        DB::table('member_remarks')->insert($data + ['member_id' => $member->id, 'created_by' => $request->user()->id, 'created_at' => now(), 'updated_at' => now()]);
+        $this->logActivity('REMARK', 'Member', "Added a repayment remark: {$member->member_no}", $data);
+
+        return $this->created($records->for($member->id), 'Remark saved');
     }
 
     public function eligibility(string $id)

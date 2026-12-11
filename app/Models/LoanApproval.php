@@ -15,6 +15,7 @@ class LoanApproval extends Model
         'approver_user_id',
         'decision',
         'remarks',
+        'risk_acknowledged',
         'decided_at',
     ];
 

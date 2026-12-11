@@ -20,6 +20,7 @@ use App\Http\Controllers\V1\LoanController;
 use App\Http\Controllers\V1\LoanProductController;
 use App\Http\Controllers\V1\MemberController;
 use App\Http\Controllers\V1\NotificationController;
+use App\Http\Controllers\V1\NotificationRuleController;
 use App\Http\Controllers\V1\PermissionController;
 use App\Http\Controllers\V1\ProvinceController;
 use App\Http\Controllers\V1\RegionController;
@@ -48,6 +49,12 @@ Route::middleware(['auth:api', 'account.active'])->prefix('v1')->group(function 
 /* everything below also needs a non-temporary password */
 Route::middleware(['auth:api', 'account.active', 'password.changed'])->prefix('v1')->group(function () {
 
+    Route::get('notification-rules/pending', [NotificationRuleController::class, 'pending']);
+    Route::get('notification-rules/deliveries', [NotificationRuleController::class, 'deliveries']);
+    Route::post('notification-rules/test-email', [NotificationRuleController::class, 'testEmail'])->middleware('throttle:5,1,test-email');
+    Route::get('notification-rules', [NotificationRuleController::class, 'index']);
+    Route::post('notification-rules', [NotificationRuleController::class, 'store']);
+    Route::put('notification-rules/{id}', [NotificationRuleController::class, 'update']);
     Route::get('approval-levels', [ApprovalLevelController::class, 'index']);
     Route::post('approval-levels', [ApprovalLevelController::class, 'store']);
     Route::put('approval-levels/{id}', [ApprovalLevelController::class, 'update']);
@@ -221,6 +228,8 @@ Route::middleware(['auth:api', 'account.active', 'password.changed'])->prefix('v
     Route::get('members/{id}/sensitive', [MemberController::class, 'sensitive']);
     Route::get('members/{id}/photos/{type}', [MemberController::class, 'photo']);
     Route::get('members/{id}', [MemberController::class, 'show']);
+    Route::get('members/{id}/repayment-record', [MemberController::class, 'repaymentRecord']);
+    Route::post('members/{id}/repayment-remarks', [MemberController::class, 'remark']);
     Route::get('members/{id}/eligibility', [MemberController::class, 'eligibility']);
     Route::get('members/{id}/score-history', [MemberController::class, 'scoreHistory']);
 
@@ -229,6 +238,7 @@ Route::middleware(['auth:api', 'account.active', 'password.changed'])->prefix('v
     Route::post('collection-sheets/{id}/submit', [CollectionSheetController::class, 'submit']);
     Route::post('collection-sheets/{id}/verify', [CollectionSheetController::class, 'verify']);
     Route::get('loans/{id}/repayments', [CollectionSheetController::class, 'repayments']);
+    Route::post('collection-sheets/{id}/send-back', [CollectionSheetController::class, 'sendBack']);
     Route::post('repayments/{id}/reverse', [CollectionSheetController::class, 'reverse']);
 
     // Documents
