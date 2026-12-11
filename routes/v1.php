@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\V1\ActivityLogController;
+use App\Http\Controllers\V1\ApprovalLevelController;
 use App\Http\Controllers\V1\AuthController;
 use App\Http\Controllers\V1\BranchController;
 use App\Http\Controllers\V1\CentreController;
@@ -47,6 +48,9 @@ Route::middleware(['auth:api', 'account.active'])->prefix('v1')->group(function 
 /* everything below also needs a non-temporary password */
 Route::middleware(['auth:api', 'account.active', 'password.changed'])->prefix('v1')->group(function () {
 
+    Route::get('approval-levels', [ApprovalLevelController::class, 'index']);
+    Route::post('approval-levels', [ApprovalLevelController::class, 'store']);
+    Route::put('approval-levels/{id}', [ApprovalLevelController::class, 'update']);
     Route::get('settings', [SettingController::class, 'index']);
     Route::put('settings/{key}', [SettingController::class, 'update']);
     Route::post('users/{id}/logout-everywhere', [UserController::class, 'logoutEverywhere']);
@@ -138,6 +142,11 @@ Route::middleware(['auth:api', 'account.active', 'password.changed'])->prefix('v
     Route::post('group-loans', [GroupLoanController::class, 'store']);
     Route::post('group-loans/preview', [GroupLoanController::class, 'preview']);
     Route::get('group-loans/{id}', [GroupLoanController::class, 'show']);
+    Route::get('group-loans/{id}/timeline', [GroupLoanController::class, 'timeline']);
+    Route::post('group-loans/{id}/approve', [GroupLoanController::class, 'approve']);
+    Route::post('group-loans/{id}/reject', [GroupLoanController::class, 'reject']);
+    Route::post('group-loans/{id}/send-back', [GroupLoanController::class, 'sendBack']);
+    Route::get('loans/{id}/timeline', [LoanController::class, 'timeline']);
 
     // Loans
     Route::post('loans/{id}/payments', [LoanController::class, 'pay']);

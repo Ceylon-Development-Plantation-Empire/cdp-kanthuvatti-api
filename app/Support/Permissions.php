@@ -16,7 +16,7 @@ final class Permissions
         'Groups' => ['groups.view', 'groups.create', 'groups.edit', 'groups.delete', 'groups.members.manage'],
         'Centres' => ['centres.view', 'centres.create', 'centres.edit', 'centres.delete'],
         'Loans' => [
-            'loans.view', 'loans.create', 'loans.edit', 'loans.submit', 'loans.approve', 'loans.reject',
+            'loans.view', 'loans.create', 'loans.edit', 'loans.submit', 'loans.approve.level1', 'loans.approve.level2', 'loans.approve.level3', 'loans.reject',
             'loans.send_back', 'loans.disburse', 'loans.cancel', 'loans.reschedule', 'loans.write_off',
             'loans.fees.collect',
         ],
@@ -35,6 +35,7 @@ final class Permissions
         'Employees' => ['employees.id_number.view_full'],
         'Settings' => ['settings.manage'],
         'Users' => ['users.sessions.revoke'],
+        'Approvals' => ['approvals.configure'],
         'Records' => ['records.restore', 'records.delete_permanent'],
     ];
 }

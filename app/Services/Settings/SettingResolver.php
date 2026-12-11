@@ -10,10 +10,13 @@ class SettingResolver
 {
     public const CACHE_KEY = 'settings.global';
 
+    /** Branch code, year and sequence are all needed, or two records could get the same number. */
+    private const NUMBER_PATTERN = ['string', 'max:60', 'regex:/^(?=.*\{BRANCHCODE\})(?=.*\{(YY|YYYY)\})(?=.*\{SEQ\d\}).+$/'];
+
     /**
      * Every setting: [default, validation rules]. Add a business value here, never in code that uses it.
      *
-     * @return array<string, array{0: mixed, 1: list<string>}>
+     * @return array<string, array{0: mixed, 1: list<string>, 2?: list<string>}> default, rules, rules per list item
      */
     public static function definitions(): array
     {
@@ -28,6 +31,14 @@ class SettingResolver
             'auth.max_failed_attempts' => [5, ['integer', 'min:1', 'max:100']],
             'auth.lock_minutes' => [15, ['integer', 'min:1', 'max:10080']],
             'loan.submit_requires_verified_copy' => [true, ['boolean']],
+            'loan.creator_may_disburse' => [false, ['boolean']],
+            'loan.payout_modes' => [['cash', 'bank', 'upi'], ['array', 'min:1'], ['string', 'max:30', 'distinct']],
+            'numbering.loan' => ['L-{BRANCHCODE}-{YY}-{SEQ6}', self::NUMBER_PATTERN],
+            'numbering.group_loan' => ['GL-{BRANCHCODE}-{YY}-{SEQ6}', self::NUMBER_PATTERN],
+            'numbering.group_loan_member' => ['{GROUPLOANNO}-{NN}', ['string', 'max:60', 'regex:/\{GROUPLOANNO\}.*\{NN\}/']],
+            'numbering.document' => ['D-{BRANCHCODE}-{YY}-{SEQ6}', self::NUMBER_PATTERN],
+            'numbering.collection_sheet' => ['CS-{BRANCHCODE}-{YY}-{SEQ6}', self::NUMBER_PATTERN],
+            'numbering.receipt' => ['R-{BRANCHCODE}-{YY}-{SEQ6}', self::NUMBER_PATTERN],
         ];
     }
 

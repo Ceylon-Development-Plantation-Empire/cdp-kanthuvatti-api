@@ -30,7 +30,8 @@ class LoanController extends Controller implements HasMiddleware
             new Middleware('permission:loans.create|loans.edit', only: ['preview']),
             new Middleware('permission:loans.submit', only: ['submit']),
             new Middleware('permission:documents.print', only: ['printDocuments']),
-            new Middleware('permission:loans.approve', only: ['approve']),
+            // Approving also needs the waiting level's permission, from the approval_levels table.
+            new Middleware('permission:loans.view', only: ['approve', 'timeline']),
             new Middleware('permission:loans.reject', only: ['reject']),
             new Middleware('permission:loans.send_back', only: ['sendBack']),
             new Middleware('permission:loans.fees.collect', only: ['collectFee']),
@@ -85,8 +86,9 @@ class LoanController extends Controller implements HasMiddleware
             'maturity_on' => $loan->maturity_on?->toDateString(),
             'disbursed_on' => $loan->disbursed_on?->toDateString(),
             'approved_levels' => $loan->approved_levels,
-            'approval_levels' => Loan::APPROVAL_LEVELS,
-            'can_approve' => $waiting && (int) $loan->created_by !== $user->id && ! $this->loans->approvedBy($loan, $user->id),
+            'approval_levels' => \App\Models\ApprovalLevel::active()->get(['level_no', 'name', 'target_days']),
+            'can_approve' => $waiting && (int) $loan->created_by !== $user->id && ! $this->loans->approvedBy($loan, $user->id)
+                && (bool) app(\App\Services\ApprovalService::class)->mayDecide($loan, $user),
             'form_status' => $form?->signed_status,
             'installments' => $loan->installments->map(fn ($i) => [
                 'installment_no' => $i->installment_no,
@@ -184,9 +186,21 @@ class LoanController extends Controller implements HasMiddleware
 
     public function disburse(Request $request, string $id)
     {
-        $data = $request->validate(['disbursed_on' => ['required', 'date', 'before_or_equal:today']]);
+        $loan = $this->find($id);
+        $modes = app(\App\Services\Settings\SettingResolver::class)->get('loan.payout_modes', ['branch_id' => $loan->branch_id]);
+        $data = $request->validate([
+            'disbursed_on' => ['required', 'date', 'before_or_equal:today'],
+            'payout_mode' => ['required', \Illuminate\Validation\Rule::in($modes)],
+            'payout_reference' => ['required', 'string', 'max:80'],
+        ]);
+        $loan = $this->loans->disburse($loan, $request->user()->id, $data['disbursed_on'], $data['payout_mode'], $data['payout_reference']);
 
-        return $this->moved($this->loans->disburse($this->find($id), $request->user()->id, $data['disbursed_on']), 'DISBURSE', 'Disbursed');
+        return $this->moved($loan, 'DISBURSE', 'Disbursed');
+    }
+
+    public function timeline(string $id, \App\Services\LoanTimeline $timeline)
+    {
+        return $this->success($timeline->for($this->find($id)), 'Timeline retrieved');
     }
 
     public function pay(Request $request, string $id)

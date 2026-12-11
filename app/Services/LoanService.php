@@ -10,13 +10,19 @@ use App\Models\LoanPayment;
 use App\Models\LoanProduct;
 use App\Models\Member;
 use App\Models\RepaymentPlan;
+use App\Services\Settings\SettingResolver;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Str;
 
 class LoanService
 {
-    public function __construct(private SchedulePreview $schedule, private LoanCalculator $calculator) {}
+    public function __construct(
+        private SchedulePreview $schedule,
+        private LoanCalculator $calculator,
+        private NumberGenerator $numbers,
+        private ApprovalService $approvals,
+        private SettingResolver $settings,
+    ) {}
 
     /**
      * An application that is filled in but not stored, so the form can be previewed while typing.
@@ -61,7 +67,7 @@ class LoanService
         return $loan;
     }
 
-    public function save(Member $member, array $data, int $userId, ?Loan $loan = null, ?int $groupLoanId = null): Loan
+    public function save(Member $member, array $data, int $userId, ?Loan $loan = null, ?int $groupLoanId = null, ?string $loanNo = null): Loan
     {
         if ($loan?->group_loan_id) {
             throw new BusinessException('A group loan keeps the same terms for every member. Cancel this loan instead of editing it.');
@@ -80,12 +86,12 @@ class LoanService
             throw new BusinessException($groupLoanId ? __(':name already has an open loan.', ['name' => \App\Support\Localized::name($member)]) : 'This member already has an open loan.');
         }
 
-        return DB::transaction(function () use ($member, $data, $userId, $loan, $groupLoanId) {
+        return DB::transaction(function () use ($member, $data, $userId, $loan, $groupLoanId, $loanNo) {
             $isNew = $loan === null;
             $draft = $this->draft($member, $data, $loan);
             $witnesses = $draft->witnesses;
             if ($isNew) {
-                $draft->loan_no = 'NEW-'.Str::uuid();
+                $draft->loan_no = $loanNo ?? $this->numbers->next('loan', (int) $draft->branch_id);
                 $draft->created_by = $userId;
                 $draft->group_loan_id = $groupLoanId;
             }
@@ -93,7 +99,6 @@ class LoanService
             $draft->updated_at = now();
             $draft->save();
             if ($isNew) {
-                $draft->update(['loan_no' => sprintf('L%06d', $draft->id)]);
                 $this->history($draft, 'draft', 'draft', $userId, 'Application created');
             }
 
@@ -118,7 +123,7 @@ class LoanService
     {
         return $this->transition($loan, ['draft'], function (Loan $locked) use ($userId) {
             $form = $this->currentForm($locked);
-            $verifiedOnly = app(\App\Services\Settings\SettingResolver::class)->get('loan.submit_requires_verified_copy', ['branch_id' => $locked->branch_id]);
+            $verifiedOnly = $this->settings->get('loan.submit_requires_verified_copy', ['branch_id' => $locked->branch_id]);
             if (! $form || ! in_array($form->signed_status, $verifiedOnly ? ['verified'] : ['uploaded', 'verified'], true)) {
                 throw new BusinessException($verifiedOnly
                     ? 'Print the form, get it signed, upload it and have the signed copy verified first.'
@@ -139,14 +144,14 @@ class LoanService
             if ($this->approvedBy($locked, $userId)) {
                 throw new BusinessException('You have already approved this application.', 403);
             }
-            $level = $locked->approved_levels + 1;
-            $this->decide($locked, $userId, $level, 'approved', $remarks);
-            $locked->approved_levels = $level;
+            $level = $this->approvals->levelFor($locked, $userId);
+            $this->decide($locked, $userId, $level->level_no, 'approved', $remarks);
+            $locked->approved_levels++;
 
-            if ($level < Loan::APPROVAL_LEVELS) {
+            if ($this->approvals->next($locked)) {
                 $locked->timestamps = false;
                 $locked->save();
-                $this->history($locked, 'in_approval', 'in_approval', $userId, "Approved at level {$level}");
+                $this->history($locked, 'in_approval', 'in_approval', $userId, "Approved at {$level->name}");
 
                 return $locked;
             }
@@ -159,7 +164,7 @@ class LoanService
     public function reject(Loan $loan, int $userId, string $remarks): Loan
     {
         return $this->transition($loan, ['in_approval'], function (Loan $locked) use ($userId, $remarks) {
-            $this->decide($locked, $userId, $locked->approved_levels + 1, 'rejected', $remarks);
+            $this->decide($locked, $userId, $this->approvals->levelFor($locked, $userId)->level_no, 'rejected', $remarks);
 
             return $this->move($locked, 'rejected', $userId, $remarks);
         });
@@ -168,7 +173,7 @@ class LoanService
     public function sendBack(Loan $loan, int $userId, string $remarks): Loan
     {
         return $this->transition($loan, ['in_approval'], function (Loan $locked) use ($userId, $remarks) {
-            $this->decide($locked, $userId, $locked->approved_levels + 1, 'returned', $remarks);
+            $this->decide($locked, $userId, $this->approvals->levelFor($locked, $userId)->level_no, 'returned', $remarks);
             $locked->approved_levels = 0;
 
             return $this->move($locked, 'draft', $userId, 'Sent back: '.$remarks);
@@ -180,9 +185,11 @@ class LoanService
         return $this->transition($loan, ['draft', 'in_approval', 'approved'], fn (Loan $locked) => $this->move($locked, 'cancelled', $userId, $remarks));
     }
 
-    public function disburse(Loan $loan, int $userId, string $date): Loan
+    public function disburse(Loan $loan, int $userId, string $date, string $payoutMode, string $payoutReference): Loan
     {
-        return $this->transition($loan, ['approved'], function (Loan $locked) use ($userId, $date) {
+        return $this->transition($loan, ['approved'], function (Loan $locked) use ($userId, $date, $payoutMode, $payoutReference) {
+            $this->assertMayDisburse($locked, $userId);
+            $locked->forceFill(['payout_mode' => $payoutMode, 'payout_reference' => $payoutReference, 'disbursed_by' => $userId]);
             $start = Carbon::parse($date);
             // The figures agreed at application are used; only the due dates follow the pay-out date.
             $rows = $locked->config_snapshot['rows'] ?? $this->legacyRows($locked);
@@ -209,6 +216,27 @@ class LoanService
 
             return $this->move($locked, 'disbursed', $userId, 'Disbursed');
         });
+    }
+
+    /** Everything that was true at approval must still be true when the money goes out. */
+    private function assertMayDisburse(Loan $loan, int $userId): void
+    {
+        if ((int) $loan->created_by === $userId && ! $this->settings->get('loan.creator_may_disburse', ['branch_id' => $loan->branch_id])) {
+            throw new BusinessException('You cannot pay out an application you created.', 403);
+        }
+        if (! Member::where('status', 'ACTIVE')->whereKey($loan->member_id)->exists()) {
+            throw new BusinessException('The member is no longer active.');
+        }
+        if ($loan->loan_config_group_id) {
+            $scheme = LoanConfigGroup::find($loan->loan_config_group_id);
+            $expired = $scheme?->effective_to && substr((string) $scheme->effective_to, 0, 10) < today()->toDateString();
+            if (! $scheme?->is_active || $expired) {
+                throw new BusinessException('The loan scheme is no longer valid.');
+            }
+        }
+        if ($this->currentForm($loan)?->signed_status !== 'verified') {
+            throw new BusinessException('The signed copy of the current form is not verified.');
+        }
     }
 
     /** Money received goes to the oldest instalment first: fee, then interest, then principal. */
@@ -292,7 +320,7 @@ class LoanService
             'approver_user_id' => $userId,
             'decision' => $decision,
             'remarks' => $remarks,
-            'decided_at' => today(),
+            'decided_at' => now(),
         ]);
     }
 

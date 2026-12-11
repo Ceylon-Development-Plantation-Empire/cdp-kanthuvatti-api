@@ -20,6 +20,7 @@ class LoanApproval extends Model
 
     protected $casts = [
         'decision' => 'string',
+        'decided_at' => 'datetime',
     ];
 
     public function loan()

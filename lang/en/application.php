@@ -29,7 +29,7 @@ return [
     'sign_leader' => 'Centre leader\'s signature',
     'witness' => 'Witness',
     'place' => 'Place',
-    'approver' => 'Approver',
+    'documentation_fee' => 'Documentation fee (inclusive of taxes)',
     'rupees' => 'Rs.',
     'weeks' => 'weeks',
     'months' => 'months',

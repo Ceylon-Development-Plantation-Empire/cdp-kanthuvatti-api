@@ -26,7 +26,9 @@ class GroupLoanController extends Controller implements HasMiddleware
     public static function middleware(): array
     {
         return [
-            new Middleware('permission:loans.view', only: ['index', 'show']),
+            new Middleware('permission:loans.view', only: ['index', 'show', 'timeline', 'approve']),
+            new Middleware('permission:loans.reject', only: ['reject']),
+            new Middleware('permission:loans.send_back', only: ['sendBack']),
             new Middleware('permission:loans.create', only: ['preview', 'store']),
         ];
     }
@@ -76,6 +78,46 @@ class GroupLoanController extends Controller implements HasMiddleware
         return $this->created(['id' => $groupLoan->id], 'Group loan saved');
     }
 
+    public function approve(Request $request, string $id)
+    {
+        $remarks = $request->validate(['remarks' => ['nullable', 'string', 'max:500']])['remarks'] ?? null;
+
+        return $this->decide($request, $id, 'approve', $remarks, 'Approved');
+    }
+
+    public function reject(Request $request, string $id)
+    {
+        return $this->decide($request, $id, 'reject', $this->reason($request), 'Rejected');
+    }
+
+    public function sendBack(Request $request, string $id)
+    {
+        return $this->decide($request, $id, 'sendBack', $this->reason($request), 'Sent back');
+    }
+
+    public function timeline(string $id, \App\Services\LoanTimeline $timeline)
+    {
+        $groupLoan = GroupLoan::with('loans.member')->findOrFail($id);
+
+        return $this->success($groupLoan->loans->map(fn (Loan $loan) => [
+            'loan_id' => $loan->id, 'loan_no' => $loan->loan_no, 'member_name' => Localized::name($loan->member), ...$timeline->for($loan),
+        ]), 'Timeline retrieved');
+    }
+
+    private function reason(Request $request): string
+    {
+        return $request->validate(['remarks' => ['required', 'string', 'max:500']])['remarks'];
+    }
+
+    private function decide(Request $request, string $id, string $action, ?string $remarks, string $done)
+    {
+        $groupLoan = GroupLoan::findOrFail($id);
+        $this->groupLoans->decide($groupLoan, $action, $request->user()->id, $remarks);
+        $this->logActivity(strtoupper($action), 'GroupLoan', "{$done}: {$groupLoan->group_loan_no}", ['remarks' => $remarks]);
+
+        return $this->success(['id' => $groupLoan->id], $done);
+    }
+
     private function summary(GroupLoan $groupLoan): array
     {
         // Totals come from the member loans that are still live.
@@ -85,6 +127,7 @@ class GroupLoanController extends Controller implements HasMiddleware
 
         return [
             'id' => $groupLoan->id,
+            'group_loan_no' => $groupLoan->group_loan_no,
             'group_name' => $groupLoan->group?->name ?: $groupLoan->group?->code,
             'loan_date' => $groupLoan->loan_date->toDateString(),
             'amount_per_member' => $groupLoan->amount_per_member,
@@ -118,6 +161,10 @@ class GroupLoanController extends Controller implements HasMiddleware
             'amount' => ['required', 'numeric', 'decimal:0,2', 'min:1', 'max:100000000'],
             'loan_date' => ['required', 'date'],
             'purpose' => ['required', 'string', 'max:200'],
+            'amount_words' => ['nullable', 'string', 'max:200'],
+            'place' => ['nullable', 'string', 'max:100'],
+            'witness_1' => ['nullable', 'string', 'max:120'],
+            'witness_2' => ['nullable', 'string', 'max:120'],
         ]);
         $group = Group::findOrFail($data['group_id']);
         $this->scope->ensure($group->branch_id);

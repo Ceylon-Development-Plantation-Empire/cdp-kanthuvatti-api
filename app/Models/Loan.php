@@ -8,9 +8,6 @@ class Loan extends Model
 {
     use \App\Traits\BelongsToBranch;
 
-    /** The paper form has boxes for three approvers. */
-    public const APPROVAL_LEVELS = 3;
-
     protected $guarded = ['id', 'active_key'];
 
     protected $casts = [

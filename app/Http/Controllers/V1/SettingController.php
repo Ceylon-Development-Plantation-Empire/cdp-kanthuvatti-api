@@ -30,7 +30,8 @@ class SettingController extends Controller implements HasMiddleware
     public function update(Request $request, SettingResolver $settings, string $key)
     {
         $definition = SettingResolver::definitions()[$key] ?? abort(404, 'Setting not found');
-        $value = Validator::make($request->only('value'), ['value' => ['present', ...$definition[1]]])->validate()['value'];
+        $rules = ['value' => ['present', ...$definition[1]]] + (isset($definition[2]) ? ['value.*' => $definition[2]] : []);
+        $value = Validator::make($request->only('value'), $rules)->validate()['value'];
         $old = $settings->get($key);
         $settings->set($key, $value, $request->user()->id);
         $this->logActivity('UPDATE', 'Setting', "Changed setting: {$key}", ['key' => $key, 'old' => $old, 'new' => $value]);

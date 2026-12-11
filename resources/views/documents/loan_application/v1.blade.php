@@ -84,6 +84,9 @@
         <td class="value" style="text-align: center;">{{ $loan['purpose'] }}</td>
         <td class="value" style="text-align: right;">{{ $form['term'] }}</td>
     </tr>
+    @if(!empty($loan['documentation_fee_formatted']))
+    <tr><td colspan="3">{{ $l('documentation_fee') }} : <b>{{ $loan['documentation_fee_formatted'] }}</b></td></tr>
+    @endif
 </table>
 
 <div class="section">{{ $l('note_title') }}</div>
@@ -116,8 +119,8 @@
 <table class="form">
     <tr>
         <td class="cell" style="width: 25%; height: 24mm; vertical-align: bottom;">{{ $l('place') }} : {{ $form['place'] }}<br>{{ $l('date') }} :</td>
-        <td class="cell sign" style="width: 25%;">{{ $l('approver') }} - 1</td>
-        <td class="cell sign" style="width: 25%;">{{ $l('approver') }} - 2</td>
-        <td class="cell sign" style="width: 25%;">{{ $l('approver') }} - 3</td>
+        @foreach($approvers ?? [] as $name)
+        <td class="cell sign" style="width: {{ 75 / count($approvers) }}%;">{{ $name }}</td>
+        @endforeach
     </tr>
 </table>

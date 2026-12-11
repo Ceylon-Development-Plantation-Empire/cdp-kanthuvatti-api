@@ -15,7 +15,6 @@ use App\Support\SensitiveValue;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
-use Illuminate\Support\Str;
 
 class DocumentService
 {
@@ -25,6 +24,7 @@ class DocumentService
         private MpdfRenderer $renderer,
         private MemberService $members,
         private SchedulePreview $schedule,
+        private \App\Services\NumberGenerator $numbers,
     ) {}
 
     /** @param array{code: string, locale?: string, product_id?: int, principal?: float, tenure?: int, purpose?: string, start_date?: string} $input */
@@ -33,14 +33,16 @@ class DocumentService
         $code = $input['code'];
         $locale = $input['locale'] ?? 'en';
         $template = $this->template($code);
-        $documentNo = ($code === 'loan_application' ? 'APP' : 'SCH').'-'.($loan?->loan_no ?? $member->member_no).'-'.Str::upper(Str::random(5));
-        [$pdf, $data] = $this->render($member, $input, $documentNo, $loan);
 
-        $folder = $loan ? "loans/{$loan->id}" : (string) $member->id;
-        $path = "documents/{$folder}/{$documentNo}.pdf";
-        Storage::disk('private')->put($path, $pdf->bytes);
+        // The number is taken, printed and stored in one transaction.
+        return DB::transaction(function () use ($member, $input, $userId, $loan, $code, $locale, $template) {
+            $documentNo = $this->numbers->next('document', (int) ($loan?->branch_id ?? $member->branch_id));
+            [$pdf, $data] = $this->render($member, $input, $documentNo, $loan);
 
-        return DB::transaction(function () use ($member, $loan, $template, $documentNo, $locale, $path, $pdf, $userId, $data) {
+            $folder = $loan ? "loans/{$loan->id}" : (string) $member->id;
+            $path = "documents/{$folder}/{$documentNo}.pdf";
+            Storage::disk('private')->put($path, $pdf->bytes);
+
             $document = GeneratedDocument::create([
                 'document_no' => $documentNo,
                 'template_id' => $template->id,
@@ -165,8 +167,10 @@ class DocumentService
             ],
             'heading' => $locale === 'ta' ? $template->title_ta : $template->title_en,
             'note' => $locale === 'ta' ? $template->note_ta : $template->note_en,
+            'approvers' => \App\Models\ApprovalLevel::active()->pluck('name')->all(),
             'loan' => [
                 'loan_no' => $loan?->loan_no ?? $documentNo,
+                'documentation_fee_formatted' => $money($loan?->documentation_fee),
                 'branch_name' => $member->branch?->name ?? '',
                 'centre_name' => $member->group?->centre?->name ?? '',
                 'group_code' => $member->group?->code ?? '',

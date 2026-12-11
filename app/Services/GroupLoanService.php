@@ -17,7 +17,7 @@ use Illuminate\Support\Facades\DB;
 /** Every member of a group loan borrows the same amount on the same terms, as a loan of their own. */
 class GroupLoanService
 {
-    public function __construct(private LoanService $loans, private LoanCalculator $calculator) {}
+    public function __construct(private LoanService $loans, private LoanCalculator $calculator, private NumberGenerator $numbers) {}
 
     /** @return array<string, mixed> */
     public function preview(Group $group, array $data): array
@@ -44,19 +44,39 @@ class GroupLoanService
     {
         return DB::transaction(function () use ($group, $data, $userId) {
             [$config, $plan, $members, $each] = $this->prepare($group, $data);
-            $groupLoan = GroupLoan::create([
+            $form = collect($data)->only(['amount_words', 'place', 'witness_1', 'witness_2'])->all();
+            $groupLoan = GroupLoan::create($form + [
+                'group_loan_no' => $this->numbers->next('group_loan', (int) $group->branch_id),
                 'group_id' => $group->id, 'branch_id' => $group->branch_id, 'loan_config_group_id' => $config->id,
                 'repayment_plan_id' => $plan->id, 'amount_per_member' => $each, 'loan_date' => $data['loan_date'],
                 'purpose' => $data['purpose'], 'created_by' => $userId,
             ]);
-            foreach ($members as $member) {
-                $this->loans->save($member, [
+            foreach ($members->values() as $seat => $member) {
+                // Witnesses, place and amount in words print on every member's form.
+                $this->loans->save($member, $form + [
                     'config_group_id' => $config->id, 'plan_id' => $plan->id, 'principal' => $each,
                     'loan_date' => $data['loan_date'], 'purpose' => $data['purpose'],
-                ], $userId, groupLoanId: $groupLoan->id);
+                ], $userId, groupLoanId: $groupLoan->id, loanNo: $this->numbers->member($groupLoan->group_loan_no, $seat + 1));
             }
 
             return $groupLoan;
+        });
+    }
+
+    /**
+     * Approve, reject or send back every member loan at once. Each gets its own approval record under
+     * the same rules, and if one of them is refused none changes.
+     */
+    public function decide(GroupLoan $groupLoan, string $action, int $userId, ?string $remarks): void
+    {
+        DB::transaction(function () use ($groupLoan, $action, $userId, $remarks) {
+            $loans = $groupLoan->loans()->whereNotIn('status', ['rejected', 'cancelled'])->lockForUpdate()->get();
+            if ($loans->isEmpty() || $loans->contains(fn ($loan) => $loan->status !== 'in_approval') || $loans->unique('approved_levels')->count() !== 1) {
+                throw new BusinessException('Every member loan must be waiting at the same approval level.');
+            }
+            foreach ($loans as $loan) {
+                $this->loans->{$action}($loan, $userId, $remarks);
+            }
         });
     }
 
