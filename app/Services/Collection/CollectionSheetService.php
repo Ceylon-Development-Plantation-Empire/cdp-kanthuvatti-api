@@ -55,18 +55,29 @@ class CollectionSheetService
     private function build(CollectionSheet $sheet): void
     {
         $sheet->lines()->delete();
-        $date = $sheet->collection_date->toDateString();
-        $loans = Loan::where('centre_id', $sheet->centre_id)->where('status', 'disbursed')->whereDate('disbursed_on', '<=', $date)
-            ->with(['installments' => fn ($q) => $q->where('status', '!=', 'paid')->whereDate('due_date', '<=', $date)])->get();
+        foreach ($this->due($sheet->centre_id, $sheet->collection_date) as $line) {
+            $sheet->lines()->create($line);
+        }
+    }
 
+    /** Every unpaid instalment of the centre's running loans that has fallen due by that day. */
+    public function due(int $centreId, Carbon $date): array
+    {
+        $day = $date->toDateString();
+        $loans = Loan::where('centre_id', $centreId)->where('status', 'disbursed')->whereDate('disbursed_on', '<=', $day)
+            ->with(['installments' => fn ($q) => $q->where('status', '!=', 'paid')->whereDate('due_date', '<=', $day)])->get();
+
+        $lines = [];
         foreach ($loans as $loan) {
             foreach ($loan->installments as $row) {
-                $sheet->lines()->create([
+                $lines[] = [
                     'loan_id' => $loan->id, 'member_id' => $loan->member_id, 'group_id' => $loan->group_id,
                     'installment_no' => $row->installment_no, 'expected_amount' => (string) $this->payments->outstanding($row),
-                ]);
+                ];
             }
         }
+
+        return $lines;
     }
 
     /**

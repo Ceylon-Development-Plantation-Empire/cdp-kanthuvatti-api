@@ -13,6 +13,7 @@ class GeneratedDocument extends Model
     protected $fillable = [
         'document_no',
         'template_id',
+        'template_version',
         'documentable_type',
         'documentable_id',
         'locale',
@@ -46,6 +47,7 @@ class GeneratedDocument extends Model
     {
         return match ($this->documentable_type) {
             Member::class => Member::withoutGlobalScope('branch_scope')->withTrashed()->find($this->documentable_id)?->branch_id,
+            Centre::class => Centre::withoutGlobalScope('branch_scope')->find($this->documentable_id)?->branch_id,
             Loan::class => Loan::withoutGlobalScope('branch_scope')->find($this->documentable_id)?->branch_id,
             default => null,
         };

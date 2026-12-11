@@ -17,11 +17,14 @@ class DocumentTemplate extends Model
         'requires_signed_copy',
         'is_active',
         'effective_from',
+        'status',
+        'layout',
     ];
 
     protected $casts = [
         'paper' => 'string',
         'orientation' => 'string',
         'requires_signed_copy' => 'boolean',
+        'layout' => 'array',
     ];
 }

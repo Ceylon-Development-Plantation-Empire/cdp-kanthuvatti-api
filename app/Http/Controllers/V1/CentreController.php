@@ -5,11 +5,13 @@ namespace App\Http\Controllers\V1;
 use App\Http\Controllers\Controller;
 use App\Models\Centre;
 use App\Services\Access\BranchScope;
+use App\Services\Document\DocumentService;
 use App\Traits\ActivityLogTrait;
 use App\Traits\ApiResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controllers\HasMiddleware;
 use Illuminate\Routing\Controllers\Middleware;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
@@ -26,7 +28,7 @@ class CentreController extends Controller implements HasMiddleware
             new Middleware('permission:centres.create', only: ['store']),
             new Middleware('permission:centres.edit', only: ['update']),
             new Middleware('permission:centres.delete', only: ['destroy']),
-            new Middleware('permission:collections.view', only: ['collectionSheet']),
+            new Middleware('permission:documents.print', only: ['collectionSheet']),
         ];
     }
 
@@ -82,9 +84,15 @@ class CentreController extends Controller implements HasMiddleware
         return $this->success(message: 'Centre deleted');
     }
 
-    public function collectionSheet(string $id)
+    /** Prints the weekly sheet the officer takes to the centre. */
+    public function collectionSheet(Request $request, string $id, DocumentService $documents)
     {
-        return $this->error('Collection sheets are not built yet.', 501);
+        $centre = $this->find($id);
+        $data = $request->validate(['date' => ['required', 'date_format:Y-m-d'], 'locale' => ['nullable', 'in:en,ta']]);
+        $document = $documents->collectionSheet($centre, Carbon::parse($data['date']), $data['locale'] ?? app()->getLocale(), $request->user()->id);
+        $this->logActivity('GENERATE', 'Document', "Printed collection sheet {$document->document_no} for centre {$centre->code}");
+
+        return $this->created($document->only(['id', 'document_no', 'pages']), 'Collection sheet ready');
     }
 
     private function recordOfficer(Centre $centre, int $by): void

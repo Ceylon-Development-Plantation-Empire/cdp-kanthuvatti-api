@@ -10,5 +10,6 @@ interface PdfRenderer
         string $printedAt,
         string $paper = 'A4',
         string $orientation = 'P',
+        array $options = [],
     ): PdfResult;
 }

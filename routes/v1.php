@@ -190,7 +190,7 @@ Route::middleware(['auth:api', 'account.active', 'password.changed'])->prefix('v
 
     // Centres
     Route::apiResource('centres', App\Http\Controllers\V1\CentreController::class);
-    Route::get('centres/{id}/collection-sheet', [CentreController::class, 'collectionSheet']);
+    Route::post('centres/{id}/collection-sheet', [CentreController::class, 'collectionSheet']);
     Route::get('centres/{id}/leadership', [LeadershipController::class, 'centre']);
     Route::post('centres/{id}/leadership', [LeadershipController::class, 'changeCentre']);
 
@@ -258,6 +258,14 @@ Route::middleware(['auth:api', 'account.active', 'password.changed'])->prefix('v
     // Documents
     Route::get('document-templates', [App\Http\Controllers\V1\DocumentTemplateController::class, 'index']);
     Route::put('document-templates/{id}', [App\Http\Controllers\V1\DocumentTemplateController::class, 'update']);
+    Route::get('document-templates/schema', [App\Http\Controllers\V1\DocumentTemplateController::class, 'schema']);
+    Route::post('document-templates/preview', [App\Http\Controllers\V1\DocumentTemplateController::class, 'preview']);
+    Route::post('document-templates/{code}/draft', [App\Http\Controllers\V1\DocumentTemplateController::class, 'draft']);
+    Route::get('document-templates/{id}', [App\Http\Controllers\V1\DocumentTemplateController::class, 'show']);
+    Route::put('document-templates/{id}/draft', [App\Http\Controllers\V1\DocumentTemplateController::class, 'saveDraft']);
+    Route::post('document-templates/{id}/logo', [App\Http\Controllers\V1\DocumentTemplateController::class, 'logo']);
+    Route::post('document-templates/{id}/publish', [App\Http\Controllers\V1\DocumentTemplateController::class, 'publish']);
+    Route::get('document-templates/{id}/test-print', [App\Http\Controllers\V1\DocumentTemplateController::class, 'testPrint']);
     Route::get('documents', [DocumentController::class, 'index']);
     Route::post('documents', [DocumentController::class, 'generate']);
     Route::get('documents/lookup', [DocumentController::class, 'lookup']);

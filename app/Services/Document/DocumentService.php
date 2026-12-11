@@ -2,13 +2,17 @@
 
 namespace App\Services\Document;
 
+use App\Exceptions\BusinessException;
+use App\Models\Centre;
 use App\Models\DocumentTemplate;
 use App\Models\GeneratedDocument;
 use App\Models\Loan;
 use App\Models\LoanProduct;
 use App\Models\Member;
-use App\Services\Documents\DataBuilders\RepaymentScheduleBuilder;
-use App\Services\Documents\MpdfRenderer;
+use App\Services\Collection\CollectionSheetService;
+use App\Services\Collection\PaymentService;
+use App\Services\Documents\LayoutRenderer;
+use App\Services\LeadershipService;
 use App\Services\MemberService;
 use App\Services\SchedulePreview;
 use App\Support\SensitiveValue;
@@ -21,10 +25,11 @@ class DocumentService
     public const CODES = ['loan_application', 'repayment_schedule'];
 
     public function __construct(
-        private MpdfRenderer $renderer,
+        private LayoutRenderer $layouts,
         private MemberService $members,
         private SchedulePreview $schedule,
         private \App\Services\NumberGenerator $numbers,
+        private CollectionSheetService $sheets,
     ) {}
 
     /** @param array{code: string, locale?: string, product_id?: int, principal?: float, tenure?: int, purpose?: string, start_date?: string} $input */
@@ -35,7 +40,7 @@ class DocumentService
         $template = $this->template($code);
 
         // The number is taken, printed and stored in one transaction.
-        return DB::transaction(function () use ($member, $input, $userId, $loan, $code, $locale, $template) {
+        return DB::transaction(function () use ($member, $input, $userId, $loan, $locale, $template) {
             $documentNo = $this->numbers->next('document', (int) ($loan?->branch_id ?? $member->branch_id));
             [$pdf, $data] = $this->render($member, $input, $documentNo, $loan);
 
@@ -46,6 +51,7 @@ class DocumentService
             $document = GeneratedDocument::create([
                 'document_no' => $documentNo,
                 'template_id' => $template->id,
+                'template_version' => $template->version,
                 'documentable_type' => $loan ? Loan::class : Member::class,
                 'documentable_id' => $loan?->id ?? $member->id,
                 'locale' => $locale,
@@ -96,6 +102,7 @@ class DocumentService
 
         $data = $this->viewData($member, $documentNo, $locale, $product, $principal, $periods, $preview, $input, $template, $loan);
 
+        $rows = [];
         if ($code === 'repayment_schedule') {
             $start = Carbon::parse($input['start_date']);
             $rows = array_map(fn (array $row) => [
@@ -105,30 +112,89 @@ class DocumentService
                 'interest_due' => number_format($row['interest'], 2),
                 'total_due' => number_format($row['installment'], 2),
             ], $preview['rows']);
-            $data['pages'] = RepaymentScheduleBuilder::chunkPages($rows);
         }
 
-        // The page header and footer follow the document's language, not the screen's.
-        $screen = app()->getLocale();
-        app()->setLocale($locale);
-        try {
-            $pdf = $this->renderer->render(
-                view("documents.{$code}.v1", $data)->render(),
-                $documentNo,
-                now('Asia/Kolkata')->format('d-m-Y H:i'),
-                $template->paper,
-                $template->orientation,
-            );
-        } finally {
-            app()->setLocale($screen);
-        }
+        $pdf = $this->layouts->pdf($template->layout, [
+            'values' => $this->values($data),
+            'rows' => $rows,
+            'approvers' => $data['approvers'],
+            'photos' => ['member' => $data['member']['photo_path'], 'nominee' => $data['member']['nominee_photo_path']],
+        ], $locale, $documentNo, now('Asia/Kolkata')->format('d-m-Y H:i'));
 
         return [$pdf, $data];
     }
 
+    /** The weekly paper a field officer takes to a centre: who is expected to pay what. */
+    public function collectionSheet(Centre $centre, Carbon $date, string $locale, int $userId): GeneratedDocument
+    {
+        $template = $this->template('collection_sheet');
+        $lines = $this->sheets->due($centre->id, $date);
+        if ($lines === []) {
+            throw new BusinessException('Nothing is due at this centre on that date.', 422);
+        }
+        $members = Member::whereIn('id', array_column($lines, 'member_id'))->with('group:id,code')->get()->keyBy('id');
+        $loans = Loan::whereIn('id', array_column($lines, 'loan_id'))->pluck('loan_no', 'id');
+        $rows = collect($lines)->groupBy('loan_id')->map(function ($due, $loanId) use ($members, $loans, $locale) {
+            $member = $members[$due->first()['member_id']];
+
+            return [
+                'group' => $member->group?->code ?? '', 'member_code' => $member->member_no,
+                'member_name' => ($locale === 'ta' ? ($member->name_ta ?: $member->name_en) : ($member->name_en ?: $member->name_ta)) ?? '',
+                'loan_no' => $loans[$loanId],
+                'expected' => (string) $due->reduce(fn ($sum, $row) => $sum->plus($row['expected_amount']), PaymentService::money(0)),
+                'received' => '', 'signature' => '',
+            ];
+        })->sortBy(['group', 'member_code'])->values()->all();
+
+        return DB::transaction(function () use ($centre, $date, $locale, $userId, $template, $rows) {
+            $documentNo = $this->numbers->next('document', (int) $centre->branch_id);
+            $total = (string) collect($rows)->reduce(fn ($sum, $row) => $sum->plus($row['expected']), PaymentService::money(0));
+            $pdf = $this->layouts->pdf($template->layout, [
+                'values' => [
+                    'sheet.centre' => $centre->name, 'sheet.date' => $date->format('d-m-Y'), 'sheet.expected' => $total,
+                    'centre.name' => $centre->name, 'centre.code' => $centre->code,
+                    'centre.leader_name' => app(LeadershipService::class)->leaderName($centre, $date, $locale),
+                    'template.title' => $locale === 'ta' ? $template->title_ta : $template->title_en,
+                    'template.note' => $locale === 'ta' ? $template->note_ta : $template->note_en,
+                ],
+                'rows' => $rows,
+            ], $locale, $documentNo, now('Asia/Kolkata')->format('d-m-Y H:i'));
+            $path = "documents/centres/{$centre->id}/{$documentNo}.pdf";
+            Storage::disk('private')->put($path, $pdf->bytes);
+
+            return GeneratedDocument::create([
+                'document_no' => $documentNo, 'template_id' => $template->id, 'template_version' => $template->version,
+                'documentable_type' => Centre::class, 'documentable_id' => $centre->id, 'locale' => $locale,
+                'data_snapshot' => ['date' => $date->toDateString(), 'rows' => $rows], 'file_path' => $path, 'sha256' => $pdf->sha256,
+                'pages' => $pdf->pages, 'signed_status' => 'not_required', 'generated_by' => $userId, 'generated_at' => now(), 'print_count' => 0,
+            ]);
+        });
+    }
+
+    /** @return array<string, mixed> keyed by the layout sources */
+    private function values(array $data): array
+    {
+        [$member, $loan, $form] = [$data['member'], $data['loan'], $data['form']];
+
+        return [
+            'member.name' => $member['full_name_ta'], 'member.code' => $member['member_code'], 'member.husband_name' => $form['husband_name'],
+            'member.address' => $member['address'], 'member.district' => $form['district'], 'member.mobile1' => $member['phone_primary'],
+            'member.mobile2' => $form['mobile2'], 'member.joined_on' => $form['joined_on'], 'member.aadhaar_masked' => $member['aadhaar_masked'],
+            'branch.name' => $loan['branch_name'], 'centre.code' => $form['centre_no'], 'centre.name' => $loan['centre_name'],
+            'centre.leader_name' => $loan['centre_leader_name'], 'group.code' => $loan['group_code'],
+            'loan.no' => $loan['loan_no'], 'loan.date' => $form['loan_date'], 'loan.end_date' => $form['end_date'], 'loan.amount' => $form['amount'],
+            'loan.amount_words' => $form['amount_words'], 'loan.term' => $form['term'], 'loan.purpose' => $loan['purpose'],
+            'loan.documentation_fee' => $loan['documentation_fee_formatted'], 'loan.principal' => $loan['principal_formatted'],
+            'loan.total_interest' => $loan['total_interest_formatted'], 'loan.total_payable' => $loan['total_payable_formatted'],
+            'loan.place' => $form['place'], 'witness.1' => $form['witnesses'][0] ?? '', 'witness.2' => $form['witnesses'][1] ?? '',
+            'template.title' => $data['heading'], 'template.note' => $data['note'],
+        ];
+    }
+
     private function template(string $code): DocumentTemplate
     {
-        return DocumentTemplate::where('code', $code)->where('is_active', true)->latest('version')->firstOrFail();
+        // A draft is never printed.
+        return DocumentTemplate::where(['code' => $code, 'status' => 'published', 'is_active' => true])->orderByDesc('version')->firstOrFail();
     }
 
     /** @return array<string, mixed> */
