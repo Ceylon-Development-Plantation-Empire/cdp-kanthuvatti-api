@@ -24,6 +24,8 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        \App\Support\SensitiveValue::assertConfigured($this->app->environment());
+
         // Super Admin holds every permission and cannot be locked out (Requirements §13.3).
         Gate::before(fn (User $user) => $user->hasRole('Super Admin') ? true : null);
     }

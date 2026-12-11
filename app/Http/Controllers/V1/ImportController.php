@@ -39,29 +39,19 @@ class ImportController extends Controller implements HasMiddleware
      */
     public function listTables(): JsonResponse
     {
-        try {
-            $configs = $this->importService->getImportableConfig();
-            $tables = array_map(function ($table) {
-                return [
-                    'id' => $table,
-                    'name' => ucwords(str_replace('_', ' ', $table)),
-                ];
-            }, array_keys($configs));
+        $configs = $this->importService->getImportableConfig();
+        $tables = array_map(function ($table) {
+            return [
+                'id' => $table,
+                'name' => ucwords(str_replace('_', ' ', $table)),
+            ];
+        }, array_keys($configs));
 
-            return response()->json([
-                'status' => 'success',
-                'data' => array_values($tables),
-            ], 200);
+        return response()->json([
+            'status' => 'success',
+            'data' => array_values($tables),
+        ], 200);
 
-        } catch (\Throwable $th) {
-            $this->logActivity('Error', 'Import', 'Bulk import table list failure: '.$th->getMessage(), null, 'error');
-
-            return response()->json([
-                'status' => 'error',
-                'message' => 'Failed to retrieve table list.',
-                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
-            ], 500);
-        }
     }
 
     /**
@@ -69,23 +59,13 @@ class ImportController extends Controller implements HasMiddleware
      */
     public function index(): JsonResponse
     {
-        try {
-            $tables = $this->importService->getImportableTables();
+        $tables = $this->importService->getImportableTables();
 
-            return response()->json([
-                'status' => 'success',
-                'data' => $tables,
-            ], 200);
+        return response()->json([
+            'status' => 'success',
+            'data' => $tables,
+        ], 200);
 
-        } catch (\Throwable $th) {
-            $this->logActivity('Error', 'Import', 'Bulk import catalog failure: '.$th->getMessage(), null, 'error');
-
-            return response()->json([
-                'status' => 'error',
-                'message' => 'Failed to retrieve importable table catalog.',
-                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
-            ], 500);
-        }
     }
 
     /**
@@ -109,7 +89,7 @@ class ImportController extends Controller implements HasMiddleware
             fprintf($handle, chr(0xEF).chr(0xBB).chr(0xBF));
 
             fputcsv($handle, $template['headers']);
-            fputcsv($handle, $template['sample']);
+            fputcsv($handle, \App\Support\Csv::row($template['sample']));
             fclose($handle);
         });
 
@@ -124,36 +104,26 @@ class ImportController extends Controller implements HasMiddleware
      */
     public function import(BulkImportRequest $request, string $table): JsonResponse
     {
-        try {
-            $file = $request->file('file');
+        $file = $request->file('file');
 
-            $this->logActivity('Info', 'Import', "Bulk import started for table: {$table}", [
-                'user_id' => Auth::id(),
-                'file_name' => $file->getClientOriginalName(),
-            ]);
+        $this->logActivity('Info', 'Import', "Bulk import started for table: {$table}", [
+            'user_id' => Auth::id(),
+            'file_name' => $file->getClientOriginalName(),
+        ]);
 
-            $results = $this->importService->import($file, $table);
+        $results = $this->importService->import($file, $table);
 
-            $this->logActivity('Info', 'Import', "Bulk import completed for table: {$table}", [
-                'user_id' => Auth::id(),
-                'imported' => $results['imported'],
-                'failed' => $results['failed'],
-            ]);
+        $this->logActivity('Info', 'Import', "Bulk import completed for table: {$table}", [
+            'user_id' => Auth::id(),
+            'imported' => $results['imported'],
+            'failed' => $results['failed'],
+        ]);
 
-            return response()->json([
-                'status' => 'success',
-                'message' => 'Import process completed.',
-                'data' => $results,
-            ], 200);
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Import process completed.',
+            'data' => $results,
+        ], 200);
 
-        } catch (\Throwable $th) {
-            $this->logActivity('Error', 'Import', 'Bulk import failure: '.$th->getMessage(), null, 'error');
-
-            return response()->json([
-                'status' => 'error',
-                'message' => 'Import failed due to a system error.',
-                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
-            ], 500);
-        }
     }
 }

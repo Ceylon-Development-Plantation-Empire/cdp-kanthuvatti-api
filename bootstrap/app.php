@@ -1,7 +1,7 @@
 <?php
 
 use App\Exceptions\BusinessException;
-use App\Http\Middleware\EnsureBranchWritable;
+use App\Http\Middleware\EnsureAccountActive;
 use App\Http\Middleware\ForceHttps;
 use App\Http\Middleware\SanitizeInput;
 use App\Http\Middleware\SecurityHeaders;
@@ -47,7 +47,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'role' => RoleMiddleware::class,
             'sanitize.input' => SanitizeInput::class,
             'security.headers' => SecurityHeaders::class,
-            'branch.writable' => EnsureBranchWritable::class,
+            'account.active' => EnsureAccountActive::class,
             'password.changed' => \App\Http\Middleware\EnsurePasswordChanged::class,
         ]);
     })
@@ -102,6 +102,6 @@ return Application::configure(basePath: dirname(__DIR__))
                 return $json($e->getMessage() ?: 'Request failed', $e->getStatusCode());
             }
 
-            return $json('Internal server error', 500, config('app.debug') ? ['error' => $e->getMessage()] : []);
+            return $json('Internal server error', 500);
         });
     })->create();

@@ -55,7 +55,7 @@ final class AccessContext
             return [];
         }
 
-        return app(BranchAccessResolver::class)->branchIdsFor($user);
+        return app(BranchScope::class)->ids($user);
     }
 
     public static function canWrite(int $branchId): bool

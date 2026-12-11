@@ -176,7 +176,7 @@ class DataExportService
                 foreach ($records as $row) {
                     fwrite($handle, "   <Row>\n");
                     foreach ((array) $row as $val) {
-                        $cellValue = is_null($val) ? '' : (is_scalar($val) ? (string) $val : json_encode($val));
+                        $cellValue = is_null($val) ? '' : \App\Support\Csv::safe(is_scalar($val) ? (string) $val : json_encode($val));
                         fwrite($handle, '    <Cell><Data ss:Type="String">'.htmlspecialchars($cellValue, ENT_XML1, 'UTF-8')."</Data></Cell>\n");
                     }
                     fwrite($handle, "   </Row>\n");

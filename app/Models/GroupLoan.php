@@ -6,6 +6,8 @@ use Illuminate\Database\Eloquent\Model;
 
 class GroupLoan extends Model
 {
+    use \App\Traits\BelongsToBranch;
+
     protected $guarded = ['id'];
 
     protected $casts = ['amount_per_member' => 'float', 'loan_date' => 'date:Y-m-d'];

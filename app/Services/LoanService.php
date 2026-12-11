@@ -75,7 +75,7 @@ class LoanService
         if ($member->status !== 'ACTIVE') {
             throw new BusinessException('Only an active member can apply for a loan.', 422);
         }
-        $open = Loan::where('member_id', $member->id)->whereNotNull('active_key')->when($loan, fn ($q) => $q->whereKeyNot($loan->id));
+        $open = Loan::withoutGlobalScope('branch_scope')->where('member_id', $member->id)->whereNotNull('active_key')->when($loan, fn ($q) => $q->whereKeyNot($loan->id));
         if ($open->exists()) {
             throw new BusinessException($groupLoanId ? __(':name already has an open loan.', ['name' => \App\Support\Localized::name($member)]) : 'This member already has an open loan.');
         }
@@ -118,8 +118,11 @@ class LoanService
     {
         return $this->transition($loan, ['draft'], function (Loan $locked) use ($userId) {
             $form = $this->currentForm($locked);
-            if (! $form || ! in_array($form->signed_status, ['uploaded', 'verified'], true)) {
-                throw new BusinessException('Print the form, get it signed and upload the signed copy first.');
+            $verifiedOnly = app(\App\Services\Settings\SettingResolver::class)->get('loan.submit_requires_verified_copy', ['branch_id' => $locked->branch_id]);
+            if (! $form || ! in_array($form->signed_status, $verifiedOnly ? ['verified'] : ['uploaded', 'verified'], true)) {
+                throw new BusinessException($verifiedOnly
+                    ? 'Print the form, get it signed, upload it and have the signed copy verified first.'
+                    : 'Print the form, get it signed and upload the signed copy first.');
             }
             $locked->approved_levels = 0;
 

@@ -59,6 +59,7 @@ class User extends Authenticatable implements JWTSubject, MustVerifyEmail
             'is_active' => 'boolean',
             'can_login' => 'boolean',
             'must_change_password' => 'boolean',
+            'locked_until' => 'datetime',
         ];
     }
 
@@ -74,7 +75,18 @@ class User extends Authenticatable implements JWTSubject, MustVerifyEmail
             'name' => $this->name,
             'username' => $this->username,
             'email' => $this->email,
+            // A token stops working when this moves on (password change, logout everywhere).
+            'tv' => (int) $this->token_version,
         ];
+    }
+
+    protected static function booted(): void
+    {
+        static::updating(function (User $user) {
+            if ($user->isDirty('password')) {
+                $user->token_version = (int) $user->token_version + 1;
+            }
+        });
     }
 
     /* Relationships */

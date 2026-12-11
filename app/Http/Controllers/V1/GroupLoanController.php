@@ -54,7 +54,7 @@ class GroupLoanController extends Controller implements HasMiddleware
                     'status' => $loan->status, 'principal' => $loan->principal, 'interest' => $loan->total_interest,
                     'documentation_fee' => $loan->documentation_fee, 'payable' => (string) $payable,
                     'collected' => (string) $collected, 'outstanding' => (string) $payable->minus($collected),
-                    'overdue' => $loan->installments->filter(fn ($i) => $i->status !== 'paid' && substr((string) $i->due_date, 0, 10) < today()->toDateString())->count(),
+                    'unpaid' => $loan->installments->filter(fn ($i) => $i->status !== 'paid' && substr((string) $i->due_date, 0, 10) < today()->toDateString())->count(),
                 ];
             }),
         ], 'Group loan retrieved');

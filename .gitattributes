@@ -9,3 +9,7 @@
 /.github export-ignore
 CHANGELOG.md export-ignore
 .styleci.yml export-ignore
+
+# Never part of an archive or release package.
+.env export-ignore
+.env.* export-ignore

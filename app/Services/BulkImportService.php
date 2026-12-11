@@ -189,9 +189,12 @@ class BulkImportService
             } catch (\Throwable $e) {
                 DB::rollBack();
                 $results['failed']++;
+                // Only messages written for users go back; database and PHP errors stay in the log.
                 $results['errors'][] = [
                     'row' => $rowNumber,
-                    'error' => $e->getMessage(),
+                    'error' => $e::class === \Exception::class || $e instanceof \App\Exceptions\BusinessException
+                        ? $e->getMessage()
+                        : 'This row could not be imported.',
                 ];
                 $this->logActivity(
                     'BULK_IMPORT_ROW_FAILED',
@@ -398,6 +401,7 @@ class BulkImportService
             $user->save();
 
             if ($roleName) {
+                app(\App\Services\Access\RoleGuard::class)->assertCanAssignRole($actor, $roleName);
                 $user->syncRoles([$roleName]);
             }
 

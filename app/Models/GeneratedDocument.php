@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Model;
 
 class GeneratedDocument extends Model
 {
+    use \App\Traits\BelongsToBranch;
     use HasFactory;
 
     protected $fillable = [
@@ -38,9 +39,14 @@ class GeneratedDocument extends Model
     /** The branch that owns the member or loan this document was printed for. */
     public function branchId(): ?int
     {
+        return $this->branch_id;
+    }
+
+    protected function inheritedBranchId(): ?int
+    {
         return match ($this->documentable_type) {
-            Member::class => Member::withTrashed()->find($this->documentable_id)?->branch_id,
-            Loan::class => Loan::find($this->documentable_id)?->branch_id,
+            Member::class => Member::withoutGlobalScope('branch_scope')->withTrashed()->find($this->documentable_id)?->branch_id,
+            Loan::class => Loan::withoutGlobalScope('branch_scope')->find($this->documentable_id)?->branch_id,
             default => null,
         };
     }

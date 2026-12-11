@@ -87,7 +87,7 @@ class MemberController extends Controller implements HasMiddleware
     public function destroy(string $id)
     {
         $member = $this->find($id);
-        $member->delete();
+        $this->members->delete($member);
         $this->logActivity('DELETE', 'Member', "Deleted member: {$member->member_no}");
 
         return $this->success(message: 'Member deleted');

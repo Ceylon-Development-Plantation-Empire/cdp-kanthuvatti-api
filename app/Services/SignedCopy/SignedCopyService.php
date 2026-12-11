@@ -4,74 +4,75 @@ namespace App\Services\SignedCopy;
 
 use App\Exceptions\BusinessException;
 use App\Models\GeneratedDocument;
+use App\Models\Loan;
 use App\Models\SignedCopyUpload;
-use App\Traits\FileUploadTrait;
-use Illuminate\Http\Request;
+use App\Services\LoanService;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 class SignedCopyService
 {
-    use FileUploadTrait;
+    public function __construct(private LoanService $loans) {}
 
-    public function upload(Request $request, array $data): SignedCopyUpload
+    public function upload(GeneratedDocument $document, UploadedFile $file, int $userId, int $pages = 1): SignedCopyUpload
     {
-        $document = GeneratedDocument::findOrFail($data['generated_document_id']);
-        $file = $request->file('file');
+        if ($document->documentable_type === Loan::class) {
+            $loan = Loan::findOrFail($document->documentable_id);
+            if ($loan->status !== 'draft' || $this->loans->currentForm($loan)?->id !== $document->id) {
+                throw new BusinessException('A signed copy can only be uploaded for the current form of a draft loan.');
+            }
+        }
 
-        $path = $this->handleFileUpload($request, 'file', null, 'signed-copies', 'signed_'.time());
-        $sha256 = hash_file('sha256', $file->getRealPath());
+        // The name and extension come from us and from the file's content, never from the client.
+        $path = $file->storeAs('uploads/signed-copies', Str::uuid().'.'.$file->extension(), 'private');
 
-        return DB::transaction(function () use ($document, $file, $path, $sha256, $data) {
+        return DB::transaction(function () use ($document, $file, $path, $userId, $pages) {
+            SignedCopyUpload::where(['generated_document_id' => $document->id, 'review_status' => 'pending'])
+                ->update(['review_status' => 'superseded']);
             $upload = SignedCopyUpload::create([
                 'generated_document_id' => $document->id,
                 'file_path' => $path,
                 'mime' => $file->getMimeType(),
-                'pages' => $data['pages'] ?? 1,
-                'sha256' => $sha256,
-                'uploaded_by' => auth('api')->id(),
+                'pages' => $pages,
+                'sha256' => hash_file('sha256', $file->getRealPath()),
+                'uploaded_by' => $userId,
                 'uploaded_at' => now(),
                 'review_status' => 'pending',
             ]);
-
             $document->update(['signed_status' => 'uploaded']);
 
             return $upload;
         });
     }
 
-    public function verify(int $id, ?int $userId): SignedCopyUpload
+    public function verify(int $id, int $userId): SignedCopyUpload
     {
-        $upload = SignedCopyUpload::findOrFail($id);
-        if ($upload->review_status === 'verified') {
-            throw new BusinessException('Signed copy is already verified.');
-        }
-
-        return DB::transaction(function () use ($upload, $userId) {
-            $upload->update([
-                'review_status' => 'verified',
-                'reviewed_by' => $userId,
-                'reviewed_at' => now(),
-            ]);
-
-            $upload->generatedDocument?->update(['signed_status' => 'verified']);
-
-            return $upload->fresh();
-        });
+        return $this->review($id, $userId, 'verified');
     }
 
-    public function reject(int $id, ?int $userId, ?string $remarks = null): SignedCopyUpload
+    public function reject(int $id, int $userId, string $remarks): SignedCopyUpload
     {
-        $upload = SignedCopyUpload::findOrFail($id);
+        return $this->review($id, $userId, 'rejected', $remarks);
+    }
 
-        return DB::transaction(function () use ($upload, $userId, $remarks) {
+    private function review(int $id, int $userId, string $decision, ?string $remarks = null): SignedCopyUpload
+    {
+        return DB::transaction(function () use ($id, $userId, $decision, $remarks) {
+            $upload = SignedCopyUpload::lockForUpdate()->findOrFail($id);
+            if ($upload->review_status !== 'pending') {
+                throw new BusinessException('This signed copy has already been reviewed or replaced.');
+            }
+            if ((int) $upload->uploaded_by === $userId) {
+                throw new BusinessException('Someone other than the uploader must check this signed copy.', 403);
+            }
             $upload->update([
-                'review_status' => 'rejected',
+                'review_status' => $decision,
                 'reviewed_by' => $userId,
                 'reviewed_at' => now(),
                 'review_remarks' => $remarks,
             ]);
-
-            $upload->generatedDocument?->update(['signed_status' => 'rejected']);
+            $upload->generatedDocument?->update(['signed_status' => $decision]);
 
             return $upload->fresh();
         });

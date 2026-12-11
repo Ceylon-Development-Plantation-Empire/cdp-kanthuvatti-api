@@ -34,37 +34,29 @@ class ProvinceController extends Controller implements HasMiddleware
      */
     public function index(Request $request)
     {
-        try {
-            $perPage = min((int) $request->get('per_page', 15), 100);
-            $query = Province::with('country');
+        $perPage = min((int) $request->get('per_page', 15), 100);
+        $query = Province::with('country');
 
-            // Apply Search Scope if search parameter is present
-            if ($request->has('search') && $request->search != '') {
-                $query->search($request->search);
-            }
-
-            if ($request->has('country_id')) {
-                $query->where('country_id', $request->country_id);
-            }
-
-            if ($request->has('is_active')) {
-                $query->where('is_active', $request->boolean('is_active'));
-            }
-
-            $provinces = $query->orderBy('name', 'asc')->paginate($perPage);
-
-            return response()->json([
-                'status' => 'success',
-                'message' => 'Provinces retrieved successfully',
-                'data' => $provinces,
-            ], 200);
-        } catch (\Throwable $th) {
-            return response()->json([
-                'status' => 'error',
-                'message' => 'Failed to retrieve provinces',
-                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
-            ], 500);
+        // Apply Search Scope if search parameter is present
+        if ($request->has('search') && $request->search != '') {
+            $query->search($request->search);
         }
+
+        if ($request->has('country_id')) {
+            $query->where('country_id', $request->country_id);
+        }
+
+        if ($request->has('is_active')) {
+            $query->where('is_active', $request->boolean('is_active'));
+        }
+
+        $provinces = $query->orderBy('name', 'asc')->paginate($perPage);
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Provinces retrieved successfully',
+            'data' => $provinces,
+        ], 200);
     }
 
     /**
@@ -72,24 +64,16 @@ class ProvinceController extends Controller implements HasMiddleware
      */
     public function store(CreateProvinceRequest $request)
     {
-        try {
-            $data = $request->validated();
-            $province = Province::create($data);
+        $data = $request->validated();
+        $province = Province::create($data);
 
-            $this->logActivity('CREATE', 'Province', "Created province: {$province->name}", $data);
+        $this->logActivity('CREATE', 'Province', "Created province: {$province->name}", $data);
 
-            return response()->json([
-                'status' => 'success',
-                'message' => 'Province created successfully',
-                'data' => $province->load('country'),
-            ], 201);
-        } catch (\Throwable $th) {
-            return response()->json([
-                'status' => 'error',
-                'message' => 'Failed to create province',
-                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
-            ], 500);
-        }
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Province created successfully',
+            'data' => $province->load('country'),
+        ], 201);
     }
 
     /**
@@ -97,28 +81,20 @@ class ProvinceController extends Controller implements HasMiddleware
      */
     public function show(string $id)
     {
-        try {
-            $province = Province::with('country')->find($id);
+        $province = Province::with('country')->find($id);
 
-            if (! $province) {
-                return response()->json([
-                    'status' => 'error',
-                    'message' => 'Province not found',
-                ], 404);
-            }
-
-            return response()->json([
-                'status' => 'success',
-                'message' => 'Province retrieved successfully',
-                'data' => $province,
-            ], 200);
-        } catch (\Throwable $th) {
+        if (! $province) {
             return response()->json([
                 'status' => 'error',
-                'message' => 'Failed to retrieve province',
-                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
-            ], 500);
+                'message' => 'Province not found',
+            ], 404);
         }
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Province retrieved successfully',
+            'data' => $province,
+        ], 200);
     }
 
     /**
@@ -126,33 +102,25 @@ class ProvinceController extends Controller implements HasMiddleware
      */
     public function update(UpdateProvinceRequest $request, string $id)
     {
-        try {
-            $province = Province::find($id);
+        $province = Province::find($id);
 
-            if (! $province) {
-                return response()->json([
-                    'status' => 'error',
-                    'message' => 'Province not found',
-                ], 404);
-            }
-
-            $data = $request->validated();
-            $province->update($data);
-
-            $this->logActivity('UPDATE', 'Province', "Updated province: {$province->name}", $data);
-
-            return response()->json([
-                'status' => 'success',
-                'message' => 'Province updated successfully',
-                'data' => $province->load('country'),
-            ], 200);
-        } catch (\Throwable $th) {
+        if (! $province) {
             return response()->json([
                 'status' => 'error',
-                'message' => 'Failed to update province',
-                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
-            ], 500);
+                'message' => 'Province not found',
+            ], 404);
         }
+
+        $data = $request->validated();
+        $province->update($data);
+
+        $this->logActivity('UPDATE', 'Province', "Updated province: {$province->name}", $data);
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Province updated successfully',
+            'data' => $province->load('country'),
+        ], 200);
     }
 
     /**
@@ -160,32 +128,24 @@ class ProvinceController extends Controller implements HasMiddleware
      */
     public function destroy(string $id)
     {
-        try {
-            $province = Province::find($id);
+        $province = Province::find($id);
 
-            if (! $province) {
-                return response()->json([
-                    'status' => 'error',
-                    'message' => 'Province not found',
-                ], 404);
-            }
-
-            $provinceName = $province->name;
-            $province->delete();
-
-            $this->logActivity('DELETE', 'Province', "Deleted province: {$provinceName}");
-
-            return response()->json([
-                'status' => 'success',
-                'message' => 'Province deleted successfully',
-            ], 200);
-        } catch (\Throwable $th) {
+        if (! $province) {
             return response()->json([
                 'status' => 'error',
-                'message' => 'Failed to delete province',
-                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
-            ], 500);
+                'message' => 'Province not found',
+            ], 404);
         }
+
+        $provinceName = $province->name;
+        $province->delete();
+
+        $this->logActivity('DELETE', 'Province', "Deleted province: {$provinceName}");
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Province deleted successfully',
+        ], 200);
     }
 
     /**
@@ -193,60 +153,44 @@ class ProvinceController extends Controller implements HasMiddleware
      */
     public function getProvinceList(Request $request)
     {
-        try {
-            $query = Province::active();
+        $query = Province::active();
 
-            if ($request->has('country_id')) {
-                $query->where('country_id', $request->country_id);
-            }
-
-            $provinces = $query->orderBy('name', 'asc')->get(['id', 'name', 'code', 'country_id']);
-
-            return response()->json([
-                'status' => 'success',
-                'message' => 'Provinces retrieved successfully',
-                'data' => $provinces,
-            ], 200);
-        } catch (\Throwable $th) {
-            return response()->json([
-                'status' => 'error',
-                'message' => 'Failed to retrieve provinces',
-                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
-            ], 500);
+        if ($request->has('country_id')) {
+            $query->where('country_id', $request->country_id);
         }
+
+        $provinces = $query->orderBy('name', 'asc')->get(['id', 'name', 'code', 'country_id']);
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Provinces retrieved successfully',
+            'data' => $provinces,
+        ], 200);
     }
 
     public function toggleStatus(string $id)
     {
-        try {
-            $province = Province::find($id);
+        $province = Province::find($id);
 
-            if (! $province) {
-                return response()->json([
-                    'status' => 'error',
-                    'message' => 'Province not found',
-                ], 404);
-            }
-
-            $province->is_active = ! $province->is_active;
-            $province->save();
-
-            $this->logActivity('TOGGLE_STATUS', 'Province', "Toggled province status: {$province->name} (".($province->is_active ? 'Active' : 'Inactive').')');
-
-            return response()->json([
-                'status' => 'success',
-                'message' => 'Province status updated successfully',
-                'data' => [
-                    'id' => $province->id,
-                    'is_active' => $province->is_active,
-                ],
-            ], 200);
-        } catch (\Throwable $th) {
+        if (! $province) {
             return response()->json([
                 'status' => 'error',
-                'message' => 'Failed to toggle province status',
-                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
-            ], 500);
+                'message' => 'Province not found',
+            ], 404);
         }
+
+        $province->is_active = ! $province->is_active;
+        $province->save();
+
+        $this->logActivity('TOGGLE_STATUS', 'Province', "Toggled province status: {$province->name} (".($province->is_active ? 'Active' : 'Inactive').')');
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Province status updated successfully',
+            'data' => [
+                'id' => $province->id,
+                'is_active' => $province->is_active,
+            ],
+        ], 200);
     }
 }

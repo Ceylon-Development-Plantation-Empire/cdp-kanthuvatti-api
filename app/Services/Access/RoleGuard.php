@@ -30,20 +30,22 @@ class RoleGuard
     }
 
     /**
-     * Nobody can add permissions they lack to a role they hold themselves.
+     * Nobody can add a permission they do not hold to any role, whether or not they hold that role.
+     * Permissions the role already has may stay.
      *
      * @param  array<int, int|string>  $permissionIds
      */
     public function assertCanGrant(?User $actor, ?\Spatie\Permission\Models\Role $role, array $permissionIds): void
     {
-        if ($actor?->hasRole('Super Admin') || $role === null || ! $actor?->hasRole($role->name)) {
+        if ($actor?->hasRole('Super Admin')) {
             return;
         }
 
-        $names = Permission::whereIn('id', $permissionIds)->pluck('name');
+        $existing = $role?->permissions()->pluck('name') ?? collect();
+        $added = Permission::whereIn('id', $permissionIds)->pluck('name')->diff($existing);
 
-        if (! $names->every(fn ($name) => $actor->checkPermissionTo($name))) {
-            throw new BusinessException('You cannot give your own role a permission you do not have', 403);
+        if (! $added->every(fn ($name) => (bool) $actor?->checkPermissionTo($name))) {
+            throw new BusinessException('You cannot grant a permission you do not have', 403);
         }
     }
 

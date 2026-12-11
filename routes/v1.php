@@ -23,6 +23,7 @@ use App\Http\Controllers\V1\PermissionController;
 use App\Http\Controllers\V1\ProvinceController;
 use App\Http\Controllers\V1\RegionController;
 use App\Http\Controllers\V1\RoleController;
+use App\Http\Controllers\V1\SettingController;
 use App\Http\Controllers\V1\UserController;
 use App\Http\Controllers\V1\ZonalController;
 use Illuminate\Support\Facades\Route;
@@ -36,7 +37,7 @@ Route::prefix('v1')->group(function () {
 });
 
 /* protected routes */
-Route::middleware(['auth:api'])->prefix('v1')->group(function () {
+Route::middleware(['auth:api', 'account.active'])->prefix('v1')->group(function () {
 
     Route::post('logout', [AuthController::class, 'logout']);
     Route::get('me', [AuthController::class, 'me']);
@@ -44,8 +45,11 @@ Route::middleware(['auth:api'])->prefix('v1')->group(function () {
 });
 
 /* everything below also needs a non-temporary password */
-Route::middleware(['auth:api', 'password.changed'])->prefix('v1')->group(function () {
+Route::middleware(['auth:api', 'account.active', 'password.changed'])->prefix('v1')->group(function () {
 
+    Route::get('settings', [SettingController::class, 'index']);
+    Route::put('settings/{key}', [SettingController::class, 'update']);
+    Route::post('users/{id}/logout-everywhere', [UserController::class, 'logoutEverywhere']);
     Route::get('users/{id}/id-number', [UserController::class, 'idNumber']);
     Route::get('permissions/list', [PermissionController::class, 'getPermissionList']);
     Route::apiResource('permissions', PermissionController::class);

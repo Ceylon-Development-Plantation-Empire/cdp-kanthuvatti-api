@@ -99,7 +99,7 @@ class LoanController extends Controller implements HasMiddleware
                 'paid' => round($i->principal_paid + $i->interest_paid + $i->fee_paid, 2),
                 'status' => match (true) {
                     $i->status === 'paid' => 'paid',
-                    substr((string) $i->due_date, 0, 10) < today()->toDateString() => 'overdue',
+                    substr((string) $i->due_date, 0, 10) < today()->toDateString() => 'unpaid',
                     $i->principal_paid + $i->interest_paid + $i->fee_paid > 0 => 'partial',
                     default => 'due',
                 },

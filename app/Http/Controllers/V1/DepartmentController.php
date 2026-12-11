@@ -34,33 +34,25 @@ class DepartmentController extends Controller implements HasMiddleware
      */
     public function index(Request $request)
     {
-        try {
-            $perPage = $request->get('per_page', 15);
-            $query = Department::with('head');
+        $perPage = $request->get('per_page', 15);
+        $query = Department::with('head');
 
-            // Apply Search Scope if search parameter is present
-            if ($request->has('search') && $request->search != '') {
-                $query->search($request->search);
-            }
-
-            if ($request->has('is_active')) {
-                $query->where('is_active', $request->boolean('is_active'));
-            }
-
-            $departments = $query->orderBy('name', 'asc')->paginate($perPage);
-
-            return response()->json([
-                'status' => 'success',
-                'message' => 'Departments retrieved successfully',
-                'data' => $departments,
-            ], 200);
-        } catch (\Throwable $th) {
-            return response()->json([
-                'status' => 'error',
-                'message' => 'Failed to retrieve departments',
-                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
-            ], 500);
+        // Apply Search Scope if search parameter is present
+        if ($request->has('search') && $request->search != '') {
+            $query->search($request->search);
         }
+
+        if ($request->has('is_active')) {
+            $query->where('is_active', $request->boolean('is_active'));
+        }
+
+        $departments = $query->orderBy('name', 'asc')->paginate($perPage);
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Departments retrieved successfully',
+            'data' => $departments,
+        ], 200);
     }
 
     /**
@@ -68,24 +60,16 @@ class DepartmentController extends Controller implements HasMiddleware
      */
     public function store(CreateDepartmentRequest $request)
     {
-        try {
-            $data = $request->validated();
-            $department = Department::create($data);
+        $data = $request->validated();
+        $department = Department::create($data);
 
-            $this->logActivity('CREATE', 'Department', "Created department: {$department->name}", $data);
+        $this->logActivity('CREATE', 'Department', "Created department: {$department->name}", $data);
 
-            return response()->json([
-                'status' => 'success',
-                'message' => 'Department created successfully',
-                'data' => $department->load('head'),
-            ], 201);
-        } catch (\Throwable $th) {
-            return response()->json([
-                'status' => 'error',
-                'message' => 'Failed to create department',
-                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
-            ], 500);
-        }
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Department created successfully',
+            'data' => $department->load('head'),
+        ], 201);
     }
 
     /**
@@ -93,28 +77,20 @@ class DepartmentController extends Controller implements HasMiddleware
      */
     public function show(string $id)
     {
-        try {
-            $department = Department::with(['head', 'designations'])->find($id);
+        $department = Department::with(['head', 'designations'])->find($id);
 
-            if (! $department) {
-                return response()->json([
-                    'status' => 'error',
-                    'message' => 'Department not found',
-                ], 404);
-            }
-
-            return response()->json([
-                'status' => 'success',
-                'message' => 'Department retrieved successfully',
-                'data' => $department,
-            ], 200);
-        } catch (\Throwable $th) {
+        if (! $department) {
             return response()->json([
                 'status' => 'error',
-                'message' => 'Failed to retrieve department',
-                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
-            ], 500);
+                'message' => 'Department not found',
+            ], 404);
         }
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Department retrieved successfully',
+            'data' => $department,
+        ], 200);
     }
 
     /**
@@ -122,33 +98,25 @@ class DepartmentController extends Controller implements HasMiddleware
      */
     public function update(UpdateDepartmentRequest $request, string $id)
     {
-        try {
-            $department = Department::find($id);
+        $department = Department::find($id);
 
-            if (! $department) {
-                return response()->json([
-                    'status' => 'error',
-                    'message' => 'Department not found',
-                ], 404);
-            }
-
-            $data = $request->validated();
-            $department->update($data);
-
-            $this->logActivity('UPDATE', 'Department', "Updated department: {$department->name}", $data);
-
-            return response()->json([
-                'status' => 'success',
-                'message' => 'Department updated successfully',
-                'data' => $department->load('head'),
-            ], 200);
-        } catch (\Throwable $th) {
+        if (! $department) {
             return response()->json([
                 'status' => 'error',
-                'message' => 'Failed to update department',
-                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
-            ], 500);
+                'message' => 'Department not found',
+            ], 404);
         }
+
+        $data = $request->validated();
+        $department->update($data);
+
+        $this->logActivity('UPDATE', 'Department', "Updated department: {$department->name}", $data);
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Department updated successfully',
+            'data' => $department->load('head'),
+        ], 200);
     }
 
     /**
@@ -156,39 +124,31 @@ class DepartmentController extends Controller implements HasMiddleware
      */
     public function destroy(string $id)
     {
-        try {
-            $department = Department::find($id);
+        $department = Department::find($id);
 
-            if (! $department) {
-                return response()->json([
-                    'status' => 'error',
-                    'message' => 'Department not found',
-                ], 404);
-            }
-
-            if (! auth('api')->user()->hasRole('Super Admin')) {
-                return response()->json([
-                    'status' => 'error',
-                    'message' => 'Only Super Admin can delete departments',
-                ], 403);
-            }
-
-            $departmentName = $department->name;
-            $department->delete();
-
-            $this->logActivity('DELETE', 'Department', "Deleted department: {$departmentName}");
-
-            return response()->json([
-                'status' => 'success',
-                'message' => 'Department deleted successfully',
-            ], 200);
-        } catch (\Throwable $th) {
+        if (! $department) {
             return response()->json([
                 'status' => 'error',
-                'message' => 'Failed to delete department',
-                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
-            ], 500);
+                'message' => 'Department not found',
+            ], 404);
         }
+
+        if (! auth('api')->user()->hasRole('Super Admin')) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Only Super Admin can delete departments',
+            ], 403);
+        }
+
+        $departmentName = $department->name;
+        $department->delete();
+
+        $this->logActivity('DELETE', 'Department', "Deleted department: {$departmentName}");
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Department deleted successfully',
+        ], 200);
     }
 
     /**
@@ -210,54 +170,38 @@ class DepartmentController extends Controller implements HasMiddleware
 
     public function getDepartmentList()
     {
-        try {
-            $departments = Department::active()->orderBy('name', 'asc')->get(['id', 'name', 'code']);
+        $departments = Department::active()->orderBy('name', 'asc')->get(['id', 'name', 'code']);
 
-            return response()->json([
-                'status' => 'success',
-                'message' => 'Departments retrieved successfully',
-                'data' => $departments,
-            ], 200);
-        } catch (\Throwable $th) {
-            return response()->json([
-                'status' => 'error',
-                'message' => 'Failed to retrieve departments',
-                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
-            ], 500);
-        }
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Departments retrieved successfully',
+            'data' => $departments,
+        ], 200);
     }
 
     public function toggleStatus(string $id)
     {
-        try {
-            $department = Department::find($id);
+        $department = Department::find($id);
 
-            if (! $department) {
-                return response()->json([
-                    'status' => 'error',
-                    'message' => 'Department not found',
-                ], 404);
-            }
-
-            $department->is_active = ! $department->is_active;
-            $department->save();
-
-            $this->logActivity('TOGGLE_STATUS', 'Department', "Toggled department status: {$department->name} (".($department->is_active ? 'Active' : 'Inactive').')');
-
-            return response()->json([
-                'status' => 'success',
-                'message' => 'Department status updated successfully',
-                'data' => [
-                    'id' => $department->id,
-                    'is_active' => $department->is_active,
-                ],
-            ], 200);
-        } catch (\Throwable $th) {
+        if (! $department) {
             return response()->json([
                 'status' => 'error',
-                'message' => 'Failed to toggle department status',
-                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
-            ], 500);
+                'message' => 'Department not found',
+            ], 404);
         }
+
+        $department->is_active = ! $department->is_active;
+        $department->save();
+
+        $this->logActivity('TOGGLE_STATUS', 'Department', "Toggled department status: {$department->name} (".($department->is_active ? 'Active' : 'Inactive').')');
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Department status updated successfully',
+            'data' => [
+                'id' => $department->id,
+                'is_active' => $department->is_active,
+            ],
+        ], 200);
     }
 }

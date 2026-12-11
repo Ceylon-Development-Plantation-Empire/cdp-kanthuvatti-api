@@ -15,6 +15,13 @@ class Setting extends Model
         'updated_by',
     ];
 
+    protected static function booted(): void
+    {
+        $forget = fn () => \Illuminate\Support\Facades\Cache::forget(\App\Services\Settings\SettingResolver::CACHE_KEY);
+        static::saved($forget);
+        static::deleted($forget);
+    }
+
     protected function casts(): array
     {
         return [

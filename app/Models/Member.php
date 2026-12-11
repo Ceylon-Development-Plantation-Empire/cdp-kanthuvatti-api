@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 
 class Member extends Model
 {
+    use \App\Traits\BelongsToBranch;
     use HasFactory, SoftDeletes;
 
     protected $fillable = [

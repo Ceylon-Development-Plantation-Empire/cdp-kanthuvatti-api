@@ -37,7 +37,7 @@ class SaveMemberRequest extends FormRequest
             'occupation' => ['nullable', 'string', 'max:80'],
             'monthly_income' => ['nullable', 'numeric', 'min:0', 'max:99999999'],
             'aadhaar' => ['nullable', 'string', new Aadhaar, function (string $attribute, mixed $value, \Closure $fail) use ($id) {
-                $taken = \App\Models\Member::withTrashed()
+                $taken = \App\Models\Member::withoutGlobalScope('branch_scope')->withTrashed()
                     ->where('aadhaar_hash', SensitiveValue::hash((string) $value))
                     ->when($id, fn ($q) => $q->whereKeyNot($id))
                     ->exists();

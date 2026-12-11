@@ -6,6 +6,8 @@ use Illuminate\Database\Eloquent\Model;
 
 class Loan extends Model
 {
+    use \App\Traits\BelongsToBranch;
+
     /** The paper form has boxes for three approvers. */
     public const APPROVAL_LEVELS = 3;
 
@@ -28,7 +30,8 @@ class Loan extends Model
 
     public function member()
     {
-        return $this->belongsTo(Member::class)->withTrashed();
+        // The loan's own branch decides visibility; its member stays readable.
+        return $this->belongsTo(Member::class)->withTrashed()->withoutGlobalScope('branch_scope');
     }
 
     public function product()

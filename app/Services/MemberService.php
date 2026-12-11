@@ -2,7 +2,9 @@
 
 namespace App\Services;
 
+use App\Exceptions\BusinessException;
 use App\Models\Group;
+use App\Models\Loan;
 use App\Models\Member;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
@@ -47,6 +49,22 @@ class MemberService
 
             return $member->refresh();
         });
+    }
+
+    /** A member with money or paperwork in progress stays; others are only ever soft-deleted. */
+    public function delete(Member $member): void
+    {
+        $open = ['draft', 'submitted', 'awaiting_signed_copies', 'in_approval', 'approved', 'disbursed'];
+        $loans = fn () => Loan::withoutGlobalScope('branch_scope');
+
+        if ($loans()->where('member_id', $member->id)->whereIn('status', $open)->exists()) {
+            throw new BusinessException('This member has an open loan and cannot be deleted.');
+        }
+        $groupLoans = $loans()->where('member_id', $member->id)->whereNotNull('group_loan_id')->pluck('group_loan_id');
+        if ($loans()->whereIn('group_loan_id', $groupLoans)->whereIn('status', $open)->exists()) {
+            throw new BusinessException('This member is part of a group loan that is still open and cannot be deleted.');
+        }
+        $member->delete();
     }
 
     public function photoPath(Member $member, string $type): ?string

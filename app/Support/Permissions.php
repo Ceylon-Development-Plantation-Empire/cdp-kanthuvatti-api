@@ -33,6 +33,8 @@ final class Permissions
             'signed_copies.upload', 'signed_copies.download', 'signed_copies.verify', 'signed_copies.reject',
         ],
         'Employees' => ['employees.id_number.view_full'],
+        'Settings' => ['settings.manage'],
+        'Users' => ['users.sessions.revoke'],
         'Records' => ['records.restore', 'records.delete_permanent'],
     ];
 }
