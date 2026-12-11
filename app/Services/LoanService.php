@@ -202,31 +202,80 @@ class LoanService
             // The figures agreed at application are used; only the due dates follow the pay-out date.
             $rows = $locked->config_snapshot['rows'] ?? $this->legacyRows($locked);
 
-            foreach ($rows as $row) {
-                $locked->installments()->create([
-                    'installment_no' => $row['installment_no'],
-                    'due_date' => SchedulePreview::dueDate($start, $locked->repayment_frequency, $row['installment_no']),
-                    'stage_name' => $row['stage'] ?? null,
-                    'principal_due' => $row['principal'],
-                    'interest_due' => $row['interest'],
-                    'fee_due' => $row['fee'] ?? 0,
-                    'total_due' => $row['total'],
-                    'status' => 'due',
-                ]);
-            }
-            // An up-front fee is collected before pay-out, so paying out records it as received.
-            $fee = PaymentService::money($locked->getRawOriginal('documentation_fee'));
-            $locked->disbursed_on = $start;
-            if (($locked->config_snapshot['fee_collect'] ?? null) === 'upfront' && $fee->isGreaterThan(0)) {
-                $this->payments->record($locked, $fee, [
-                    'payment_type' => 'upfront_fee', 'collected_on' => $start->toDateString(), 'collected_by' => $userId,
-                    'entered_by' => $userId, 'payer_member_id' => $locked->member_id,
-                ]);
-            }
-            $locked->first_due_on = SchedulePreview::dueDate($start, $locked->repayment_frequency, 1);
-            $locked->maturity_on = SchedulePreview::dueDate($start, $locked->repayment_frequency, $locked->tenure_periods);
+            $this->open($locked, $start, $rows, $userId);
 
             return $this->move($locked, 'disbursed', $userId, 'Disbursed');
+        });
+    }
+
+    /** Instalments and the up-front fee of a loan whose money goes, or went, out on $start. */
+    private function open(Loan $loan, Carbon $start, array $rows, int $userId): void
+    {
+        foreach ($rows as $row) {
+            $loan->installments()->create([
+                'installment_no' => $row['installment_no'],
+                'due_date' => SchedulePreview::dueDate($start, $loan->repayment_frequency, $row['installment_no']),
+                'stage_name' => $row['stage'] ?? null,
+                'principal_due' => $row['principal'],
+                'interest_due' => $row['interest'],
+                'fee_due' => $row['fee'] ?? 0,
+                'total_due' => $row['total'],
+                'status' => 'due',
+            ]);
+        }
+        // An up-front fee is collected before pay-out, so paying out records it as received.
+        $fee = PaymentService::money($loan->getRawOriginal('documentation_fee'));
+        $loan->disbursed_on = $start;
+        if (($loan->config_snapshot['fee_collect'] ?? null) === 'upfront' && $fee->isGreaterThan(0)) {
+            $this->payments->record($loan, $fee, [
+                'payment_type' => 'upfront_fee', 'collected_on' => $start->toDateString(), 'collected_by' => $userId,
+                'entered_by' => $userId, 'payer_member_id' => $loan->member_id,
+            ]);
+        }
+        $loan->first_due_on = SchedulePreview::dueDate($start, $loan->repayment_frequency, 1);
+        $loan->maturity_on = SchedulePreview::dueDate($start, $loan->repayment_frequency, $loan->tenure_periods);
+    }
+
+    /**
+     * A loan that was given out on paper, before this system. It skips the form and approvals, never
+     * the scheme limits or the one-open-loan rule. A closed one is settled by one payment.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    public function importHistoric(Member $member, array $data, int $userId): Loan
+    {
+        $loans = fn () => Loan::withoutGlobalScope('branch_scope');
+        if ($loans()->where('legacy_no', $data['loan_ref'])->exists()) {
+            throw new BusinessException('A loan with this reference was already imported.');
+        }
+        if ($member->status !== 'ACTIVE') {
+            throw new BusinessException('Only an active member can have a loan.', 422);
+        }
+        if ($loans()->where('member_id', $member->id)->whereNotNull('active_key')->exists()) {
+            throw new BusinessException('This member already has an open loan.');
+        }
+
+        return DB::transaction(function () use ($member, $data, $userId) {
+            $loan = $this->draft($member, $data);
+            $loan->unsetRelation('witnesses');
+            $start = Carbon::parse($data['disbursed_on']);
+            $loan->loan_no = $this->numbers->next('loan', (int) $loan->branch_id, $start);
+            $loan->forceFill(['legacy_no' => $data['loan_ref'], 'created_by' => $userId, 'disbursed_by' => $userId]);
+            $loan->save();
+            $this->open($loan, $start, $loan->config_snapshot['rows'], $userId);
+            $loan->forceFill(['status' => 'disbursed', 'approved_on' => $start])->save();
+            $this->history($loan, 'draft', 'disbursed', $userId, 'Imported from paper records');
+
+            if (! empty($data['closed_on'])) {
+                $owed = $loan->installments()->get()->reduce(fn ($sum, $row) => $sum->plus($this->payments->outstanding($row)), PaymentService::money(0));
+                $this->payments->record($loan, $owed, [
+                    'payment_type' => 'repayment', 'collected_on' => $data['closed_on'], 'collected_by' => $userId,
+                    'entered_by' => $userId, 'payer_member_id' => $member->id,
+                ]);
+                $this->payments->closeIfRepaid($loan, $data['closed_on'], $userId);
+            }
+
+            return $loan;
         });
     }
 

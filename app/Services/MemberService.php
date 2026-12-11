@@ -34,7 +34,12 @@ class MemberService
             $member->save();
 
             if ($member->member_no === null) {
-                $member->forceFill(['member_no' => sprintf('M%06d', $member->id)])->save();
+                // An imported member may already hold the number this id would give.
+                $next = $member->id;
+                while (Member::withoutGlobalScope('branch_scope')->withTrashed()->where('member_no', sprintf('M%06d', $next))->exists()) {
+                    $next++;
+                }
+                $member->forceFill(['member_no' => sprintf('M%06d', $next)])->save();
             }
             if ((int) $previousGroup !== (int) $member->group_id) {
                 $this->recordGroup($member);

@@ -15,4 +15,16 @@ return [
     'data_key_id' => env('CREDIN_DATA_KEY_ID', 'k1'),
     'previous_data_keys' => env('CREDIN_PREVIOUS_DATA_KEYS'),
     'hash_key' => env('CREDIN_HASH_KEY'),
+
+    /*
+    | Backups. The password protects the archive and must be kept somewhere other than the backup
+    | itself. Retention and run times are settings, not configuration.
+    */
+    'backup' => [
+        'disk' => env('CREDIN_BACKUP_DISK', 'backup'),
+        'password' => env('CREDIN_BACKUP_PASSWORD'),
+        'mysqldump' => env('MYSQL_DUMP_PATH', 'mysqldump'),
+        'mysql' => env('MYSQL_CLIENT_PATH', 'mysql'),
+        'scratch_database' => env('CREDIN_BACKUP_SCRATCH_DATABASE'),
+    ],
 ];

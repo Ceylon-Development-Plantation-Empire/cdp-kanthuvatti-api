@@ -47,6 +47,7 @@ class DatabaseController extends Controller implements HasMiddleware
 
         $filePath = $this->databaseService->export();
         $filename = basename($filePath);
+        $this->logActivity('DATABASE_DUMP_DOWNLOADED', 'Database', "Full database dump downloaded: {$filename}", level: 'warning');
 
         return response()->download($filePath, $filename, [
             'Content-Type' => 'application/octet-stream',

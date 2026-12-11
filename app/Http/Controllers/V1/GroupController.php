@@ -6,8 +6,8 @@ use App\Http\Controllers\Controller;
 use App\Models\Centre;
 use App\Models\Group;
 use App\Models\Member;
-use App\Services\MemberService;
 use App\Services\Access\BranchScope;
+use App\Services\MemberService;
 use App\Traits\ActivityLogTrait;
 use App\Traits\ApiResponse;
 use Illuminate\Http\Request;
@@ -131,14 +131,20 @@ class GroupController extends Controller implements HasMiddleware
 
     private function validated(Request $request, ?Group $group = null): array
     {
-        return $request->validate([
+        return $request->validate(self::rules($group));
+    }
+
+    /** Shared with the importer, so a row is held to the same rules as the screen. */
+    public static function rules(?Group $group = null): array
+    {
+        return [
             'centre_id' => ['required', 'integer', 'exists:centres,id'],
             'code' => ['required', 'string', 'max:30', Rule::unique('groups', 'code')->ignore($group?->id)],
             'name' => ['nullable', 'string', 'max:120'],
             'gender_policy' => ['required', Rule::in(['female_only', 'male_only', 'mixed'])],
             'formed_on' => ['required', 'date', 'before_or_equal:today'],
             'status' => ['required', Rule::in(['forming', 'active', 'dissolved'])],
-        ]);
+        ];
     }
 
     private function find(string $id): Group

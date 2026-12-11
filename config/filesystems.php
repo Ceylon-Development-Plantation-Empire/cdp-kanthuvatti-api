@@ -55,6 +55,26 @@ return [
             'report' => false,
         ],
 
+        // Off the application server. BACKUP_DRIVER=sftp for another server, otherwise S3-compatible.
+        'backup' => env('BACKUP_DRIVER', 's3') === 'sftp' ? [
+            'driver' => 'sftp',
+            'host' => env('BACKUP_SFTP_HOST'),
+            'port' => (int) env('BACKUP_SFTP_PORT', 22),
+            'username' => env('BACKUP_SFTP_USERNAME'),
+            'privateKey' => env('BACKUP_SFTP_PRIVATE_KEY'),
+            'root' => env('BACKUP_SFTP_ROOT', 'backups'),
+            'throw' => true,
+        ] : [
+            'driver' => 's3',
+            'key' => env('BACKUP_S3_KEY'),
+            'secret' => env('BACKUP_S3_SECRET'),
+            'region' => env('BACKUP_S3_REGION', 'ap-south-1'),
+            'bucket' => env('BACKUP_S3_BUCKET'),
+            'endpoint' => env('BACKUP_S3_ENDPOINT'),
+            'use_path_style_endpoint' => env('BACKUP_S3_PATH_STYLE', false),
+            'throw' => true,
+        ],
+
         's3' => [
             'driver' => 's3',
             'key' => env('AWS_ACCESS_KEY_ID'),

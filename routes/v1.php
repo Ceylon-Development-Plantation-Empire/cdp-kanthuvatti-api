@@ -222,6 +222,14 @@ Route::middleware(['auth:api', 'account.active', 'password.changed'])->prefix('v
         Route::post('{table}', [ImportController::class, 'import']);
     });
 
+    // Import and export of business records
+    Route::get('data-import/types', [App\Http\Controllers\V1\DataTransferController::class, 'types']);
+    Route::get('data-import/templates/{type}', [App\Http\Controllers\V1\DataTransferController::class, 'template']);
+    Route::get('data-import/batches/{id}', [App\Http\Controllers\V1\DataTransferController::class, 'batch']);
+    Route::post('data-import/batches/{id}/apply', [App\Http\Controllers\V1\DataTransferController::class, 'apply']);
+    Route::post('data-import/{type}', [App\Http\Controllers\V1\DataTransferController::class, 'validateFile']);
+    Route::get('exports/{entity}', [App\Http\Controllers\V1\DataTransferController::class, 'export']);
+
     // Members
     Route::get('lookups', App\Http\Controllers\V1\LookupController::class);
     Route::get('members', [MemberController::class, 'index']);

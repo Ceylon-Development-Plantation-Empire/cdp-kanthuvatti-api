@@ -101,7 +101,13 @@ class CentreController extends Controller implements HasMiddleware
 
     private function validated(Request $request, ?Centre $centre = null): array
     {
-        return $request->validate([
+        return $request->validate(self::rules($centre));
+    }
+
+    /** Shared with the importer, so a row is held to the same rules as the screen. */
+    public static function rules(?Centre $centre = null): array
+    {
+        return [
             'branch_id' => ['required', 'integer', 'exists:branches,id'],
             'code' => ['required', 'string', 'max:30', Rule::unique('centres', 'code')->ignore($centre?->id)],
             'name' => ['required', 'string', 'max:120'],
@@ -109,7 +115,7 @@ class CentreController extends Controller implements HasMiddleware
             'formed_on' => ['required', 'date', 'before_or_equal:today'],
             'field_officer_user_id' => ['nullable', 'integer', Rule::exists('users', 'id')->where('is_active', true)],
             'is_active' => ['sometimes', 'boolean'],
-        ]);
+        ];
     }
 
     private function find(string $id): Centre
