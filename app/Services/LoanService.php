@@ -5,15 +5,18 @@ namespace App\Services;
 use App\Exceptions\BusinessException;
 use App\Models\GeneratedDocument;
 use App\Models\Loan;
+use App\Models\LoanConfigGroup;
+use App\Models\LoanPayment;
 use App\Models\LoanProduct;
 use App\Models\Member;
+use App\Models\RepaymentPlan;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 class LoanService
 {
-    public function __construct(private SchedulePreview $schedule) {}
+    public function __construct(private SchedulePreview $schedule, private LoanCalculator $calculator) {}
 
     /**
      * An application that is filled in but not stored, so the form can be previewed while typing.
@@ -22,22 +25,10 @@ class LoanService
      */
     public function draft(Member $member, array $data, ?Loan $loan = null): Loan
     {
-        $product = LoanProduct::findOrFail($data['product_id']);
-        $principal = (float) $data['principal'];
-        $periods = (int) ($data['tenure_periods'] ?? $product->default_tenure_periods ?? 0);
-
-        if (! $product->is_active) {
-            throw new BusinessException('This loan product is not active.', 422);
-        }
-        if ($principal < (float) $product->min_amount || $principal > (float) $product->max_amount) {
-            throw new BusinessException('Loan amount must be between '.number_format((float) $product->min_amount).' and '.number_format((float) $product->max_amount).'.', 422);
-        }
-        if ($periods < 1) {
-            throw new BusinessException('Enter the number of instalments.', 422);
-        }
-
-        $totals = $this->schedule->build($product, $principal, $periods);
+        $config = LoanConfigGroup::findOrFail($data['config_group_id']);
+        $plan = RepaymentPlan::findOrFail($data['plan_id']);
         $start = Carbon::parse($data['loan_date']);
+        $result = $this->calculator->calculate($config, $plan, $data['principal'], $start);
         $loan ??= new Loan(['status' => 'draft', 'applied_on' => today()]);
 
         $loan->fill([
@@ -45,24 +36,23 @@ class LoanService
             'branch_id' => $member->branch_id,
             'group_id' => $member->group_id,
             'centre_id' => $member->group?->centre_id,
-            'product_id' => $product->id,
-            'product_snapshot' => $product->toArray(),
-            'principal' => $principal,
-            'tenure_periods' => $periods,
-            'interest_type' => $product->interest_type,
-            'interest_rate' => $product->interest_rate,
-            'installment_pattern' => $product->installment_pattern,
-            'repayment_frequency' => $product->default_repayment_frequency ?? 'weekly',
-            'total_interest' => $totals['total_interest'],
-            'total_payable' => $totals['total_payable'],
+            'loan_config_group_id' => $config->id,
+            'repayment_plan_id' => $plan->id,
+            'config_version' => $config->version,
+            'config_snapshot' => $result,
+            'principal' => $result['principal'],
+            'tenure_periods' => $result['installments'],
+            'repayment_frequency' => $plan->frequency,
+            'total_interest' => $result['total_interest'],
+            'total_payable' => $result['total_repayment'],
+            'documentation_fee' => $result['documentation_fee'],
             'loan_date' => $start,
-            'maturity_on' => SchedulePreview::dueDate($start, $product->default_repayment_frequency, $periods),
+            'maturity_on' => SchedulePreview::dueDate($start, $plan->frequency, $result['installments']),
             'purpose_text' => $data['purpose'] ?? null,
             'amount_words' => $data['amount_words'] ?? null,
             'place' => $data['place'] ?? null,
         ]);
         $loan->setRelation('member', $member);
-        $loan->setRelation('product', $product);
         $loan->setRelation('witnesses', collect(['witness_1', 'witness_2'])
             ->map(fn (string $key) => new \App\Models\LoanWitness(['name' => $data[$key] ?? '']))
             ->filter(fn ($witness) => $witness->name !== null && $witness->name !== '')
@@ -71,8 +61,14 @@ class LoanService
         return $loan;
     }
 
-    public function save(Member $member, array $data, int $userId, ?Loan $loan = null): Loan
+    public function save(Member $member, array $data, int $userId, ?Loan $loan = null, ?int $groupLoanId = null): Loan
     {
+        if ($loan?->group_loan_id) {
+            throw new BusinessException('A group loan keeps the same terms for every member. Cancel this loan instead of editing it.');
+        }
+        if (! $groupLoanId && LoanConfigGroup::whereKey($data['config_group_id'])->value('loan_type') !== 'individual') {
+            throw new BusinessException('Choose a loan scheme made for individual loans.', 422);
+        }
         if ($loan && $loan->status !== 'draft') {
             throw new BusinessException('Only a draft application can be edited.');
         }
@@ -81,16 +77,17 @@ class LoanService
         }
         $open = Loan::where('member_id', $member->id)->whereNotNull('active_key')->when($loan, fn ($q) => $q->whereKeyNot($loan->id));
         if ($open->exists()) {
-            throw new BusinessException('This member already has an open loan.');
+            throw new BusinessException($groupLoanId ? __(':name already has an open loan.', ['name' => \App\Support\Localized::name($member)]) : 'This member already has an open loan.');
         }
 
-        return DB::transaction(function () use ($member, $data, $userId, $loan) {
+        return DB::transaction(function () use ($member, $data, $userId, $loan, $groupLoanId) {
             $isNew = $loan === null;
             $draft = $this->draft($member, $data, $loan);
             $witnesses = $draft->witnesses;
             if ($isNew) {
                 $draft->loan_no = 'NEW-'.Str::uuid();
                 $draft->created_by = $userId;
+                $draft->group_loan_id = $groupLoanId;
             }
             // Force a new updated_at: a form printed before this edit is no longer valid.
             $draft->updated_at = now();
@@ -184,18 +181,24 @@ class LoanService
     {
         return $this->transition($loan, ['approved'], function (Loan $locked) use ($userId, $date) {
             $start = Carbon::parse($date);
-            $product = (new LoanProduct)->forceFill($locked->product_snapshot);
-            $rows = $this->schedule->build($product, $locked->principal, $locked->tenure_periods)['rows'];
+            // The figures agreed at application are used; only the due dates follow the pay-out date.
+            $rows = $locked->config_snapshot['rows'] ?? $this->legacyRows($locked);
 
             foreach ($rows as $row) {
                 $locked->installments()->create([
-                    'installment_no' => $row['period'],
-                    'due_date' => SchedulePreview::dueDate($start, $locked->repayment_frequency, $row['period']),
+                    'installment_no' => $row['installment_no'],
+                    'due_date' => SchedulePreview::dueDate($start, $locked->repayment_frequency, $row['installment_no']),
+                    'stage_name' => $row['stage'] ?? null,
                     'principal_due' => $row['principal'],
                     'interest_due' => $row['interest'],
-                    'total_due' => $row['installment'],
+                    'fee_due' => $row['fee'] ?? 0,
+                    'total_due' => $row['total'],
                     'status' => 'due',
                 ]);
+            }
+            // An up-front fee is collected before pay-out, so paying out records it as received.
+            if (($locked->config_snapshot['fee_collect'] ?? null) === 'upfront' && $locked->documentation_fee > 0) {
+                LoanPayment::create(['loan_id' => $locked->id, 'amount' => $locked->documentation_fee, 'paid_on' => $start, 'received_by' => $userId]);
             }
             $locked->disbursed_on = $start;
             $locked->first_due_on = SchedulePreview::dueDate($start, $locked->repayment_frequency, 1);
@@ -203,6 +206,58 @@ class LoanService
 
             return $this->move($locked, 'disbursed', $userId, 'Disbursed');
         });
+    }
+
+    /** Money received goes to the oldest instalment first: fee, then interest, then principal. */
+    public function pay(Loan $loan, string $amount, string $date, int $userId): Loan
+    {
+        return $this->transition($loan, ['disbursed'], function (Loan $locked) use ($amount, $date, $userId) {
+            $cents = fn (mixed $value) => (int) round((float) $value * 100);
+            $left = $cents($amount);
+            $rows = $locked->installments()->where('status', '!=', 'paid')->get();
+            $owed = $rows->sum(fn ($i) => $cents($i->total_due) - $cents($i->fee_paid) - $cents($i->interest_paid) - $cents($i->principal_paid));
+            if ($left > $owed) {
+                throw new BusinessException(__('Only :amount is still owed on this loan.', ['amount' => number_format($owed / 100, 2, '.', '')]), 422);
+            }
+            LoanPayment::create(['loan_id' => $locked->id, 'amount' => $amount, 'paid_on' => $date, 'received_by' => $userId]);
+
+            foreach ($rows as $row) {
+                if ($left === 0) {
+                    break;
+                }
+                $open = 0;
+                foreach (['fee', 'interest', 'principal'] as $part) {
+                    $due = $cents($row->{"{$part}_due"}) - $cents($row->{"{$part}_paid"});
+                    $take = min($due, $left);
+                    $row->{"{$part}_paid"} = ($cents($row->{"{$part}_paid"}) + $take) / 100;
+                    $left -= $take;
+                    $open += $due - $take;
+                }
+                if ($open === 0) {
+                    $row->status = 'paid';
+                    $row->settled_on = $date;
+                }
+                $row->save();
+            }
+
+            if (! $locked->installments()->where('status', '!=', 'paid')->exists()) {
+                $locked->closed_on = $date;
+
+                return $this->move($locked, 'closed', $userId, 'Fully repaid');
+            }
+
+            return $locked;
+        });
+    }
+
+    /** Loans made from the old loan products. */
+    private function legacyRows(Loan $loan): array
+    {
+        $product = (new LoanProduct)->forceFill($loan->product_snapshot);
+
+        return array_map(fn (array $r) => [
+            'installment_no' => $r['period'], 'principal' => $r['principal'], 'interest' => $r['interest'], 'total' => $r['installment'],
+        ], $this->schedule->build($product, $loan->principal, $loan->tenure_periods)['rows']);
     }
 
     /** Approvals since the last time the application was sent back. */
@@ -220,7 +275,7 @@ class LoanService
             // Locked so two people cannot act on the same level at once.
             $locked = Loan::whereKey($loan->id)->lockForUpdate()->firstOrFail();
             if (! in_array($locked->status, $from, true)) {
-                throw new BusinessException('This action is not allowed while the loan is '.str_replace('_', ' ', $locked->status).'.');
+                throw new BusinessException(__('This action is not allowed while the loan is :status.', ['status' => __(str_replace('_', ' ', $locked->status))]));
             }
 
             return $action($locked);

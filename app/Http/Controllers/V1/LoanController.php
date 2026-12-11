@@ -34,6 +34,7 @@ class LoanController extends Controller implements HasMiddleware
             new Middleware('permission:loans.reject', only: ['reject']),
             new Middleware('permission:loans.send_back', only: ['sendBack']),
             new Middleware('permission:loans.fees.collect', only: ['collectFee']),
+            new Middleware('permission:collections.create', only: ['pay']),
             new Middleware('permission:loans.disburse', only: ['disburse']),
             new Middleware('permission:loans.reschedule', only: ['reschedule']),
             new Middleware('permission:loans.cancel', only: ['cancel']),
@@ -63,15 +64,18 @@ class LoanController extends Controller implements HasMiddleware
 
     public function show(Request $request, string $id)
     {
-        $loan = $this->find($id)->load(['member', 'product', 'witnesses', 'installments', 'approvals.approver:id,name']);
+        $loan = $this->find($id)->load(['member', 'witnesses', 'installments', 'approvals.approver:id,name']);
         $user = $request->user();
         $form = $this->loans->currentForm($loan);
         $waiting = $loan->status === 'in_approval';
 
         return $this->success([
             ...$this->summary($loan),
-            'product_id' => $loan->product_id,
-            'product_name' => $loan->product?->name_en,
+            'config_group_id' => $loan->loan_config_group_id,
+            'plan_id' => $loan->repayment_plan_id,
+            'group_loan_id' => $loan->group_loan_id,
+            'calculation' => $loan->config_snapshot,
+            'documentation_fee' => $loan->documentation_fee,
             'total_interest' => $loan->total_interest,
             'purpose' => $loan->purpose_text,
             'amount_words' => $loan->amount_words,
@@ -90,7 +94,15 @@ class LoanController extends Controller implements HasMiddleware
                 'principal_due' => $i->principal_due,
                 'interest_due' => $i->interest_due,
                 'total_due' => $i->total_due,
-                'status' => $i->status,
+                'stage' => $i->stage_name,
+                'fee_due' => $i->fee_due,
+                'paid' => round($i->principal_paid + $i->interest_paid + $i->fee_paid, 2),
+                'status' => match (true) {
+                    $i->status === 'paid' => 'paid',
+                    substr((string) $i->due_date, 0, 10) < today()->toDateString() => 'overdue',
+                    $i->principal_paid + $i->interest_paid + $i->fee_paid > 0 => 'partial',
+                    default => 'due',
+                },
             ]),
             'history' => DB::table('loan_status_history')->leftJoin('users', 'users.id', '=', 'loan_status_history.changed_by')
                 ->where('loan_id', $loan->id)->orderByDesc('loan_status_history.id')
@@ -123,7 +135,7 @@ class LoanController extends Controller implements HasMiddleware
         $data = $this->validated($request);
         $member = $this->member($data['member_id']);
         $loan = $this->loans->draft($member, $data);
-        [$pdf] = $this->documents->render($member, ['code' => 'loan_application', 'locale' => 'ta'], 'PREVIEW', $loan);
+        [$pdf] = $this->documents->render($member, ['code' => 'loan_application', 'locale' => app()->getLocale()], 'PREVIEW', $loan);
 
         return response($pdf->bytes, 200, ['Content-Type' => 'application/pdf', 'Content-Disposition' => 'inline; filename="preview.pdf"']);
     }
@@ -134,8 +146,9 @@ class LoanController extends Controller implements HasMiddleware
         $loan = $this->find($id);
         abort_unless($loan->status === 'draft', 409, 'The form can only be printed while the application is a draft.');
         $document = $this->loans->currentForm($loan);
-        if (! $document) {
-            $document = $this->documents->generate($loan->member, ['code' => 'loan_application', 'locale' => 'ta'], $request->user()->id, $loan->load('witnesses', 'product'));
+        // An unsigned form in the other language is printed again; a signed one is kept.
+        if (! $document || ($document->signed_status === 'awaiting' && $document->locale !== app()->getLocale())) {
+            $document = $this->documents->generate($loan->member, ['code' => 'loan_application', 'locale' => app()->getLocale()], $request->user()->id, $loan->load('witnesses'));
             $this->logActivity('GENERATE', 'Document', "Generated application form: {$document->document_no}");
         }
 
@@ -174,6 +187,17 @@ class LoanController extends Controller implements HasMiddleware
         $data = $request->validate(['disbursed_on' => ['required', 'date', 'before_or_equal:today']]);
 
         return $this->moved($this->loans->disburse($this->find($id), $request->user()->id, $data['disbursed_on']), 'DISBURSE', 'Disbursed');
+    }
+
+    public function pay(Request $request, string $id)
+    {
+        $data = $request->validate([
+            'amount' => ['required', 'numeric', 'decimal:0,2', 'min:0.01'],
+            'paid_on' => ['required', 'date', 'before_or_equal:today'],
+        ]);
+        $loan = $this->loans->pay($this->find($id), (string) $data['amount'], $data['paid_on'], $request->user()->id);
+
+        return $this->moved($loan, 'PAYMENT', 'Payment recorded');
     }
 
     public function schedule(string $id)
@@ -222,9 +246,9 @@ class LoanController extends Controller implements HasMiddleware
     {
         return $request->validate([
             'member_id' => ['required', 'integer', 'exists:members,id'],
-            'product_id' => ['required', 'integer', 'exists:loan_products,id'],
-            'principal' => ['required', 'numeric', 'min:1', 'max:10000000'],
-            'tenure_periods' => ['nullable', 'integer', 'min:1', 'max:520'],
+            'config_group_id' => ['required', 'integer', 'exists:loan_config_groups,id'],
+            'plan_id' => ['required', 'integer', 'exists:repayment_plans,id'],
+            'principal' => ['required', 'numeric', 'decimal:0,2', 'min:1', 'max:10000000'],
             'loan_date' => ['required', 'date'],
             'purpose' => ['required', 'string', 'max:200'],
             'amount_words' => ['nullable', 'string', 'max:200'],
@@ -255,7 +279,7 @@ class LoanController extends Controller implements HasMiddleware
         return [
             ...$loan->only(['id', 'loan_no', 'member_id', 'status', 'principal', 'tenure_periods', 'total_payable']),
             'member_no' => $loan->member?->member_no,
-            'member_name' => $loan->member?->name_en ?: $loan->member?->name_ta,
+            'member_name' => \App\Support\Localized::name($loan->member),
             'loan_date' => $loan->loan_date?->toDateString(),
         ];
     }

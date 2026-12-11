@@ -13,6 +13,8 @@ class Loan extends Model
 
     protected $casts = [
         'product_snapshot' => 'array',
+        'config_snapshot' => 'array',
+        'documentation_fee' => 'float',
         'principal' => 'float',
         'total_interest' => 'float',
         'total_payable' => 'float',

@@ -23,6 +23,9 @@ class LoanInstallment extends Model
         'status',
         'settled_on',
         'days_late',
+        'stage_name',
+        'fee_due',
+        'fee_paid',
     ];
 
     protected $casts = [
@@ -32,6 +35,8 @@ class LoanInstallment extends Model
         'principal_paid' => 'float',
         'interest_paid' => 'float',
         'days_late' => 'integer',
+        'fee_due' => 'float',
+        'fee_paid' => 'float',
     ];
 
     public function loan()

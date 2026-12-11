@@ -12,7 +12,9 @@ use App\Http\Controllers\V1\DesignationController;
 use App\Http\Controllers\V1\DocumentController;
 use App\Http\Controllers\V1\DocumentTypeController;
 use App\Http\Controllers\V1\GroupController;
+use App\Http\Controllers\V1\GroupLoanController;
 use App\Http\Controllers\V1\ImportController;
+use App\Http\Controllers\V1\LoanConfigController;
 use App\Http\Controllers\V1\LoanController;
 use App\Http\Controllers\V1\LoanProductController;
 use App\Http\Controllers\V1\MemberController;
@@ -28,9 +30,9 @@ use Illuminate\Support\Facades\Route;
 /* public routes */
 
 Route::prefix('v1')->group(function () {
-    Route::post('login', [AuthController::class, 'login'])->middleware('throttle:5,1');
+    Route::post('login', [AuthController::class, 'login'])->middleware('throttle:5,1,login');
     // Not behind auth:api: the access token is usually expired here. The guard checks the refresh window.
-    Route::post('refresh', [AuthController::class, 'refresh'])->middleware('throttle:20,1');
+    Route::post('refresh', [AuthController::class, 'refresh'])->middleware('throttle:20,1,refresh');
 });
 
 /* protected routes */
@@ -38,7 +40,7 @@ Route::middleware(['auth:api'])->prefix('v1')->group(function () {
 
     Route::post('logout', [AuthController::class, 'logout']);
     Route::get('me', [AuthController::class, 'me']);
-    Route::post('change-password', [AuthController::class, 'changePassword'])->middleware('throttle:5,1');
+    Route::post('change-password', [AuthController::class, 'changePassword'])->middleware('throttle:5,1,password');
 });
 
 /* everything below also needs a non-temporary password */
@@ -116,7 +118,25 @@ Route::middleware(['auth:api', 'password.changed'])->prefix('v1')->group(functio
         Route::get('{id}/preview-schedule', [LoanProductController::class, 'previewSchedule']);
     });
 
+    // Loan configuration
+    Route::get('repayment-plans', [LoanConfigController::class, 'plans']);
+    Route::post('repayment-plans', [LoanConfigController::class, 'storePlan']);
+    Route::put('repayment-plans/{plan}', [LoanConfigController::class, 'updatePlan']);
+    Route::get('loan-configs', [LoanConfigController::class, 'groups']);
+    Route::post('loan-configs', [LoanConfigController::class, 'storeGroup']);
+    Route::get('loan-configs/{group}', [LoanConfigController::class, 'show']);
+    Route::put('loan-configs/{group}', [LoanConfigController::class, 'updateGroup']);
+    Route::get('loan-options', [LoanConfigController::class, 'options']);
+    Route::post('loan-calculator', [LoanConfigController::class, 'calculate']);
+
+    // Group loans
+    Route::get('group-loans', [GroupLoanController::class, 'index']);
+    Route::post('group-loans', [GroupLoanController::class, 'store']);
+    Route::post('group-loans/preview', [GroupLoanController::class, 'preview']);
+    Route::get('group-loans/{id}', [GroupLoanController::class, 'show']);
+
     // Loans
+    Route::post('loans/{id}/payments', [LoanController::class, 'pay']);
     Route::get('loans/{id}', [LoanController::class, 'show']);
     Route::get('loans', [LoanController::class, 'index']);
     Route::post('loans', [LoanController::class, 'store']);
