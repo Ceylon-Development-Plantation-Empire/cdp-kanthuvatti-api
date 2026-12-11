@@ -25,12 +25,12 @@ class MemberResource extends JsonResource
             'branch_name' => $this->branch?->name,
             'centre_name' => $this->group?->centre?->name,
             'group_code' => $this->group?->code,
-            'district_name' => $this->district?->name_en,
+            'district_name' => \App\Support\Localized::name($this->district),
             'nominee_name_ta' => $this->nominee?->name_ta,
             'nominee_name_en' => $this->nominee?->name_en,
             'nominee_mobile' => $this->nominee?->mobile,
             'relationship_id' => $this->nominee?->relationship_id,
-            'relationship_name' => $this->nominee?->relationship?->name_en,
+            'relationship_name' => \App\Support\Localized::name($this->nominee?->relationship),
         ];
     }
 }

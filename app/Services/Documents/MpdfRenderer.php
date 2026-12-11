@@ -66,7 +66,7 @@ class MpdfRenderer implements PdfRenderer
         $mpdf->SetHTMLFooter(
             '<table width="100%" style="font-size: 8pt; border-collapse: collapse;"><tr>'
             .'<td>'.$safeDocNo.' · '.$safePrintedAt.'</td>'
-            .'<td align="right">Page {PAGENO} of {nbpg}</td>'
+            .'<td align="right">'.__('application.page', ['page' => '{PAGENO}', 'total' => '{nbpg}']).'</td>'
             .'</tr></table>'
         );
 

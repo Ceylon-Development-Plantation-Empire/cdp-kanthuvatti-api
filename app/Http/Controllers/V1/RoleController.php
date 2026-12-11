@@ -202,7 +202,7 @@ class RoleController extends Controller implements HasMiddleware
             if ($role->is_protected) {
                 return response()->json([
                     'status' => 'error',
-                    'message' => 'Cannot delete protected system role: '.$role->name,
+                    'message' => __('Cannot delete protected system role: ').$role->name,
                     'data' => [
                         'role_name' => $role->name,
                         'protected' => true,

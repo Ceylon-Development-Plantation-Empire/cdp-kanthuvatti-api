@@ -90,7 +90,7 @@ class DocumentService
         $product = $loan?->product ?? (isset($input['product_id']) ? LoanProduct::findOrFail($input['product_id']) : null);
         $periods = (int) ($loan?->tenure_periods ?? $input['tenure'] ?? $product?->default_tenure_periods ?? 0);
         $principal = (float) ($loan?->principal ?? $input['principal'] ?? 0);
-        $preview = $product && $principal > 0 && $periods > 0 ? $this->schedule->build($product, $principal, $periods) : null;
+        $preview = ! $loan?->config_snapshot && $product && $principal > 0 && $periods > 0 ? $this->schedule->build($product, $principal, $periods) : null;
 
         $data = $this->viewData($member, $documentNo, $locale, $product, $principal, $periods, $preview, $input, $template, $loan);
 
@@ -106,13 +106,20 @@ class DocumentService
             $data['pages'] = RepaymentScheduleBuilder::chunkPages($rows);
         }
 
-        $pdf = $this->renderer->render(
-            view("documents.{$code}.v1", $data)->render(),
-            $documentNo,
-            now('Asia/Kolkata')->format('d-m-Y H:i'),
-            $template->paper,
-            $template->orientation,
-        );
+        // The page header and footer follow the document's language, not the screen's.
+        $screen = app()->getLocale();
+        app()->setLocale($locale);
+        try {
+            $pdf = $this->renderer->render(
+                view("documents.{$code}.v1", $data)->render(),
+                $documentNo,
+                now('Asia/Kolkata')->format('d-m-Y H:i'),
+                $template->paper,
+                $template->orientation,
+            );
+        } finally {
+            app()->setLocale($screen);
+        }
 
         return [$pdf, $data];
     }
@@ -132,26 +139,27 @@ class DocumentService
             return $path && Storage::disk('private')->exists($path) ? Storage::disk('private')->path($path) : null;
         };
 
+        $pick = fn (?string $ta, ?string $en) => ($locale === 'ta' ? ($ta ?: $en) : ($en ?: $ta)) ?? '';
         $date = fn (?\DateTimeInterface $value) => $value?->format('d-m-Y') ?? '';
         $start = $loan?->disbursed_on ?? $loan?->loan_date;
 
         return [
             'locale' => $locale,
             'form' => [
-                'husband_name' => $member->husband_name_ta,
-                'district' => $member->district?->name_ta ?? '',
+                'husband_name' => $pick($member->husband_name_ta, $member->husband_name_en),
+                'district' => $pick($member->district?->name_ta, $member->district?->name_en),
                 'mobile2' => $member->mobile2 ?? '',
                 'joined_on' => $date($member->joined_group_on),
                 'centre_no' => $member->group?->centre?->code ?? '',
                 'loan_date' => $date($start),
                 'end_date' => $date($loan?->maturity_on),
-                'amount' => $principal > 0 ? 'ரூ. '.number_format($principal).'/-' : '',
+                'amount' => $principal > 0 ? __('application.rupees', [], $locale).' '.number_format($principal).'/-' : '',
                 'amount_words' => $loan?->amount_words ?? '',
-                'term' => $periods ? $periods.' '.match ($product?->default_repayment_frequency) {
-                    'monthly' => 'மாதங்கள்',
-                    'fortnightly' => 'இருவாரங்கள்',
-                    default => 'வாரங்கள்',
-                } : '',
+                'term' => $periods ? $periods.' '.__('application.'.match ($loan?->repayment_frequency ?? $product?->default_repayment_frequency) {
+                    'monthly' => 'months',
+                    'fortnightly' => 'fortnights',
+                    default => 'weeks',
+                }, [], $locale) : '',
                 'witnesses' => $loan?->witnesses->pluck('name')->all() ?? [],
                 'place' => $loan?->place ?? '',
             ],
@@ -173,7 +181,7 @@ class DocumentService
             'member' => [
                 'member_code' => $member->member_no,
                 'full_name' => $member->name_en ?: $member->name_ta,
-                'full_name_ta' => $member->name_ta,
+                'full_name_ta' => $pick($member->name_ta, $member->name_en),
                 'aadhaar_masked' => SensitiveValue::mask($member->aadhaar_last4) ?? '',
                 'phone_primary' => $member->mobile1,
                 'address' => $member->address,
@@ -181,7 +189,7 @@ class DocumentService
                 'nominee_photo_path' => $photo('nominee_photo'),
             ],
             'coSigner' => $member->nominee ? [
-                'name' => $member->nominee->name_ta,
+                'name' => $pick($member->nominee->name_ta, $member->nominee->name_en),
                 'relation' => $member->nominee->relationship?->code ?? 'other',
             ] : null,
         ];
