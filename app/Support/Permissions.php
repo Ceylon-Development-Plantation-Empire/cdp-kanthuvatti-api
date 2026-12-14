@@ -21,6 +21,7 @@ final class Permissions
             'loans.fees.collect',
         ],
         'Schemes' => ['schemes.view', 'schemes.manage'],
+        'Repayment Plans' => ['repayment_plans.collection.manage'],
         'Collections' => [
             'collections.view', 'collections.create', 'collections.handover', 'collections.verify',
             'collections.reverse',
