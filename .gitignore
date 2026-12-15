@@ -1,0 +1,75 @@
+# Environment & secrets
+.env
+.env.*
+/auth.json
+/storage/*.key
+*.pem
+*.p12
+*.crt
+
+# Dependencies & build artifacts
+/vendor/
+/node_modules/
+/public/build
+/public/hot
+/public/storage
+
+# Documentation & markdown files
+*.md
+/docs/
+
+# Generated documents, uploads, exports & archives
+*.pdf
+*.xlsx
+*.xls
+*.csv
+*.zip
+/public/uploads/*
+/storage/app/mpdf/*
+/storage/app/private/*
+!/storage/app/private/.gitignore
+/storage/app/public/*
+!/storage/app/public/.gitignore
+
+# Storage, logs, caches & local databases
+*.log
+*.sqlite
+*.sqlite3
+/storage/logs/*
+!/storage/logs/.gitignore
+/storage/framework/cache/*
+/storage/framework/sessions/*
+/storage/framework/views/*
+/storage/pail
+
+# Tests & IDE
+/.phpunit.cache
+.phpunit.result.cache
+_ide_helper.php
+_ide_helper_models.php
+.phpdoc/
+.phpstorm.meta.php
+.phpactor.json
+/.fleet
+/.idea
+/.nova
+/.vscode
+/.zed
+/api-docs
+Homestead.json
+Homestead.yaml
+
+# OS
+.DS_Store
+Thumbs.db
+/storage/app/backup-tmp/
+/storage/app/restore/
+/storage/app/backups/
+
+# Local only
+phpunit.xml
+.gitignore
+/env.example.placeholders
+
+# Keep this file tracked
+!/.gitignore
