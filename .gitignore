@@ -5,6 +5,10 @@
 /public/storage
 /storage/*.key
 /storage/pail
+/storage/app/mpdf/
+/storage/app/private/
+/storage/app/public/*
+!/storage/app/public/.gitignore
 /storage/logs/*
 !/storage/logs/.gitignore
 /storage/framework/cache/*
