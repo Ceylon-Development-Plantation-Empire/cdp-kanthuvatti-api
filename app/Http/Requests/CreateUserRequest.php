@@ -24,7 +24,6 @@ class CreateUserRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'reporting_manager_id' => ['nullable', 'integer', 'exists:users,id', new \App\Rules\ReportingManager(null)],
             'name' => 'required|string|max:255',
             'username' => 'required_if:user_type,admin|nullable|string|max:255|unique:users,username',
             'email' => 'nullable|email|max:255|unique:users,email',
@@ -34,13 +33,14 @@ class CreateUserRequest extends FormRequest
 
             // Staff specific validation (embedded employee details)
             'employee_code' => 'required_if:user_type,staff|nullable|string|unique:employees,employee_code',
-            'id_number' => ['required_if:user_type,staff', 'nullable', 'string', new \App\Rules\UniqueIdNumber],
+            'id_number' => 'required_if:user_type,staff|nullable|string|unique:employees,id_number',
             'phone' => 'nullable|string',
             'branch_id' => 'nullable|exists:branches,id',
             'zonal_id' => 'nullable|exists:zonals,id',
             'region_id' => 'nullable|exists:regions,id',
             'province_id' => 'nullable|exists:provinces,id',
             'designation_id' => 'nullable|exists:designations,id',
+            'reporting_manager_id' => 'nullable|exists:employees,id',
 
             'is_active' => 'sometimes|boolean',
             'can_login' => 'sometimes|boolean',

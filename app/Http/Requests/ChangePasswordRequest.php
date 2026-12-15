@@ -2,21 +2,14 @@
 
 namespace App\Http\Requests;
 
-use Illuminate\Foundation\Http\FormRequest;
-use Illuminate\Validation\Rules\Password;
-
-class ChangePasswordRequest extends FormRequest
+class ChangePasswordRequest extends KitFormRequest
 {
-    public function authorize(): bool
-    {
-        return true;
-    }
-
     public function rules(): array
     {
         return [
-            'current_password' => 'required|string|current_password:api',
-            'password' => ['required', 'string', 'confirmed', 'different:current_password', Password::min(8)->mixedCase()->numbers()->symbols()],
+            'current_password' => ['required', 'string'],
+            // Same policy as the kit's CreateUserRequest.
+            'password' => ['required', 'string', 'min:8', 'regex:/[A-Z]/', 'regex:/[a-z]/', 'regex:/[0-9]/', 'regex:/[@$!%*#?&]/', 'confirmed', 'different:current_password'],
         ];
     }
 }

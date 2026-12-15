@@ -88,8 +88,156 @@ class PermissionsSeeder extends Seeder
             ['name' => 'Group Delete', 'group_name' => 'Group Management Permissions'],
             ['name' => 'Group Toggle Status', 'group_name' => 'Group Management Permissions'],
 
+            /* Document Type Management */
+            ['name' => 'Document Type Index', 'group_name' => 'Document Type Management Permissions'],
+            ['name' => 'Document Type Create', 'group_name' => 'Document Type Management Permissions'],
+            ['name' => 'Document Type Update', 'group_name' => 'Document Type Management Permissions'],
+            ['name' => 'Document Type Delete', 'group_name' => 'Document Type Management Permissions'],
+            ['name' => 'Document Type Toggle Status', 'group_name' => 'Document Type Management Permissions'],
+
+            /* Setting Management */
+            ['name' => 'Setting Index', 'group_name' => 'Setting Management Permissions'],
+            ['name' => 'Setting Update', 'group_name' => 'Setting Management Permissions'],
+
+            /* Territory Management */
+            ['name' => 'Territory Index', 'group_name' => 'Territory Management Permissions'],
+            ['name' => 'Territory Create', 'group_name' => 'Territory Management Permissions'],
+            ['name' => 'Territory Update', 'group_name' => 'Territory Management Permissions'],
+            ['name' => 'Territory Delete', 'group_name' => 'Territory Management Permissions'],
+            ['name' => 'Territory Toggle Status', 'group_name' => 'Territory Management Permissions'],
+
+            /* Approval Level Management */
+            ['name' => 'Approval Level Index', 'group_name' => 'Approval Level Management Permissions'],
+            ['name' => 'Approval Level Create', 'group_name' => 'Approval Level Management Permissions'],
+            ['name' => 'Approval Level Update', 'group_name' => 'Approval Level Management Permissions'],
+            ['name' => 'Approval Level Delete', 'group_name' => 'Approval Level Management Permissions'],
+            ['name' => 'Approval Level Toggle Status', 'group_name' => 'Approval Level Management Permissions'],
+
+            /* Loan approval levels */
+            ['name' => 'Loan Approve Level 1', 'group_name' => 'Loan Management Permissions'],
+            ['name' => 'Loan Approve Level 2', 'group_name' => 'Loan Management Permissions'],
+
+            /* Member approval levels */
+            ['name' => 'Member Approve Level 1', 'group_name' => 'Member Management Permissions'],
+
+            /* Account */
+            ['name' => 'User Logout Everywhere', 'group_name' => 'User Management Permissions'],
+            ['name' => 'User View ID Number', 'group_name' => 'User Management Permissions'],
+
+            /* Repayment Plan Management */
+            ['name' => 'Repayment Plan Index', 'group_name' => 'Repayment Plan Management Permissions'],
+            ['name' => 'Repayment Plan Create', 'group_name' => 'Repayment Plan Management Permissions'],
+            ['name' => 'Repayment Plan Update', 'group_name' => 'Repayment Plan Management Permissions'],
+            ['name' => 'Repayment Plan Delete', 'group_name' => 'Repayment Plan Management Permissions'],
+            ['name' => 'Repayment Plan Toggle Status', 'group_name' => 'Repayment Plan Management Permissions'],
+
+            /* Loans (the rest arrive with the loan module) */
+            ['name' => 'Loan Create', 'group_name' => 'Loan Management Permissions'],
+            ['name' => 'Loan Index', 'group_name' => 'Loan Management Permissions'],
+            ['name' => 'Loan Update', 'group_name' => 'Loan Management Permissions'],
+            ['name' => 'Loan Delete', 'group_name' => 'Loan Management Permissions'],
+            ['name' => 'Loan Submit', 'group_name' => 'Loan Management Permissions'],
+            ['name' => 'Loan Review', 'group_name' => 'Loan Management Permissions'],
+            ['name' => 'Loan Put On Hold', 'group_name' => 'Loan Management Permissions'],
+            ['name' => 'Loan Reopen Request', 'group_name' => 'Loan Management Permissions'],
+            ['name' => 'Loan Reopen Approve', 'group_name' => 'Loan Management Permissions'],
+            ['name' => 'Loan Reject', 'group_name' => 'Loan Management Permissions'],
+            ['name' => 'Loan Cancel', 'group_name' => 'Loan Management Permissions'],
+            ['name' => 'Loan Collect Fee', 'group_name' => 'Loan Management Permissions'],
+            ['name' => 'Loan Disburse', 'group_name' => 'Loan Management Permissions'],
+            ['name' => 'Group Loan Index', 'group_name' => 'Group Loan Management Permissions'],
+            ['name' => 'Group Loan Create', 'group_name' => 'Group Loan Management Permissions'],
+            ['name' => 'Group Loan Delete', 'group_name' => 'Group Loan Management Permissions'],
+            ['name' => 'Loan Rate Above Max', 'group_name' => 'Loan Management Permissions'],
+            ['name' => 'Document Template Index', 'group_name' => 'Document Template Management Permissions'],
+            ['name' => 'Document Template Create', 'group_name' => 'Document Template Management Permissions'],
+            ['name' => 'Document Template Update', 'group_name' => 'Document Template Management Permissions'],
+            ['name' => 'Document Template Delete', 'group_name' => 'Document Template Management Permissions'],
+            ['name' => 'Document Template Preview', 'group_name' => 'Document Template Management Permissions'],
+            ['name' => 'Document Template Publish', 'group_name' => 'Document Template Management Permissions'],
+            ['name' => 'Document Index', 'group_name' => 'Document Management Permissions'],
+            ['name' => 'Document Print', 'group_name' => 'Document Management Permissions'],
+            ['name' => 'Document Reprint', 'group_name' => 'Document Management Permissions'],
+            ['name' => 'Document Download', 'group_name' => 'Document Management Permissions'],
+            ['name' => 'Signed Copy Upload', 'group_name' => 'Document Management Permissions'],
+            ['name' => 'Signed Copy Verify', 'group_name' => 'Document Management Permissions'],
+            ['name' => 'Loan Backdate', 'group_name' => 'Loan Management Permissions'],
+            ['name' => 'Loan Reschedule', 'group_name' => 'Loan Management Permissions'],
+            ['name' => 'Loan Write Off', 'group_name' => 'Loan Management Permissions'],
+            ['name' => 'Loan Close', 'group_name' => 'Loan Management Permissions'],
+            ['name' => 'Collection Index', 'group_name' => 'Collection Management Permissions'],
+            ['name' => 'Collection Create', 'group_name' => 'Collection Management Permissions'],
+            ['name' => 'Collection Submit', 'group_name' => 'Collection Management Permissions'],
+            ['name' => 'Collection Verify', 'group_name' => 'Collection Management Permissions'],
+            ['name' => 'Collection Send Back', 'group_name' => 'Collection Management Permissions'],
+            ['name' => 'Collection Direct Payment', 'group_name' => 'Collection Management Permissions'],
+            ['name' => 'Collection Reverse', 'group_name' => 'Collection Management Permissions'],
+            ['name' => 'Collection Backdate', 'group_name' => 'Collection Management Permissions'],
+
+            /* Centre Management */
+            ['name' => 'Centre Index', 'group_name' => 'Centre Management Permissions'],
+            ['name' => 'Centre Create', 'group_name' => 'Centre Management Permissions'],
+            ['name' => 'Centre Update', 'group_name' => 'Centre Management Permissions'],
+            ['name' => 'Centre Delete', 'group_name' => 'Centre Management Permissions'],
+            ['name' => 'Centre Toggle Status', 'group_name' => 'Centre Management Permissions'],
+            ['name' => 'Centre Change Leader', 'group_name' => 'Centre Management Permissions'],
+
+            /* Member Group Management */
+            ['name' => 'Member Group Index', 'group_name' => 'Member Group Management Permissions'],
+            ['name' => 'Member Group Create', 'group_name' => 'Member Group Management Permissions'],
+            ['name' => 'Member Group Update', 'group_name' => 'Member Group Management Permissions'],
+            ['name' => 'Member Group Delete', 'group_name' => 'Member Group Management Permissions'],
+            ['name' => 'Member Group Toggle Status', 'group_name' => 'Member Group Management Permissions'],
+            ['name' => 'Member Group Change Leader', 'group_name' => 'Member Group Management Permissions'],
+
+            /* Member Management */
+            ['name' => 'Member Index', 'group_name' => 'Member Management Permissions'],
+            ['name' => 'Member Create', 'group_name' => 'Member Management Permissions'],
+            ['name' => 'Member Update', 'group_name' => 'Member Management Permissions'],
+            ['name' => 'Member Delete', 'group_name' => 'Member Management Permissions'],
+            ['name' => 'Member Toggle Status', 'group_name' => 'Member Management Permissions'],
+            ['name' => 'Member View Identity', 'group_name' => 'Member Management Permissions'],
+            ['name' => 'Member Restore', 'group_name' => 'Member Management Permissions'],
+            ['name' => 'Member View Bank Account', 'group_name' => 'Member Management Permissions'],
+            ['name' => 'Member Exit Group', 'group_name' => 'Member Management Permissions'],
+            ['name' => 'Member Submit', 'group_name' => 'Member Management Permissions'],
+            ['name' => 'Member Review', 'group_name' => 'Member Management Permissions'],
+            ['name' => 'Member Put On Hold', 'group_name' => 'Member Management Permissions'],
+            ['name' => 'Member Reopen Request', 'group_name' => 'Member Management Permissions'],
+            ['name' => 'Member Reopen Approve', 'group_name' => 'Member Management Permissions'],
+            ['name' => 'Member Reject', 'group_name' => 'Member Management Permissions'],
+
+            /* Member Document Management */
+            ['name' => 'Member Document Index', 'group_name' => 'Member Document Management Permissions'],
+            ['name' => 'Member Document Create', 'group_name' => 'Member Document Management Permissions'],
+            ['name' => 'Member Document Update', 'group_name' => 'Member Document Management Permissions'],
+            ['name' => 'Member Document Delete', 'group_name' => 'Member Document Management Permissions'],
+            ['name' => 'Member Document Download', 'group_name' => 'Member Document Management Permissions'],
+            ['name' => 'Member Document Preview', 'group_name' => 'Member Document Management Permissions'],
+            ['name' => 'Member Document Verify', 'group_name' => 'Member Document Management Permissions'],
+
+            /* Loan Document Management */
+            ['name' => 'Loan Document Index', 'group_name' => 'Loan Document Management Permissions'],
+            ['name' => 'Loan Document Create', 'group_name' => 'Loan Document Management Permissions'],
+            ['name' => 'Loan Document Update', 'group_name' => 'Loan Document Management Permissions'],
+            ['name' => 'Loan Document Delete', 'group_name' => 'Loan Document Management Permissions'],
+            ['name' => 'Loan Document Download', 'group_name' => 'Loan Document Management Permissions'],
+            ['name' => 'Loan Document Preview', 'group_name' => 'Loan Document Management Permissions'],
+            ['name' => 'Loan Document Verify', 'group_name' => 'Loan Document Management Permissions'],
+
+            /* Custom Field Management */
+            ['name' => 'Custom Field Index', 'group_name' => 'Custom Field Management Permissions'],
+            ['name' => 'Custom Field Create', 'group_name' => 'Custom Field Management Permissions'],
+            ['name' => 'Custom Field Update', 'group_name' => 'Custom Field Management Permissions'],
+            ['name' => 'Custom Field Delete', 'group_name' => 'Custom Field Management Permissions'],
+            ['name' => 'Custom Field Toggle Status', 'group_name' => 'Custom Field Management Permissions'],
+
             /* Activity Log Management */
             ['name' => 'Activity Log Index', 'group_name' => 'Activity Log Management Permissions'],
+
+            /* Employee Hierarchy Management */
+            ['name' => 'Employee Hierarchy View', 'group_name' => 'Employee Hierarchy Management Permissions'],
+            ['name' => 'Employee Hierarchy Reassign', 'group_name' => 'Employee Hierarchy Management Permissions'],
 
             /* System Notifications Management */
             ['name' => 'Notification Index', 'group_name' => 'System Notifications Management Permissions'],
@@ -102,43 +250,63 @@ class PermissionsSeeder extends Seeder
             ['name' => 'Import Index', 'group_name' => 'Import Management Permissions'],
             ['name' => 'Bulk Import', 'group_name' => 'Import Management Permissions'],
 
-            /* Loan Product Management */
-            ['name' => 'Loan Product Index', 'group_name' => 'Loan Product Management Permissions'],
-            ['name' => 'Loan Product Create', 'group_name' => 'Loan Product Management Permissions'],
-            ['name' => 'Loan Product Edit', 'group_name' => 'Loan Product Management Permissions'],
-            ['name' => 'Loan Product Delete', 'group_name' => 'Loan Product Management Permissions'],
+            /* Notification Rule Management */
+            ['name' => 'Notification Rule Index', 'group_name' => 'Notification Rule Management Permissions'],
+            ['name' => 'Notification Rule Create', 'group_name' => 'Notification Rule Management Permissions'],
+            ['name' => 'Notification Rule Update', 'group_name' => 'Notification Rule Management Permissions'],
+            ['name' => 'Notification Rule Delete', 'group_name' => 'Notification Rule Management Permissions'],
+            ['name' => 'Notification Rule Toggle Status', 'group_name' => 'Notification Rule Management Permissions'],
+
+            /* Dashboard */
+            ['name' => 'Dashboard Index', 'group_name' => 'Dashboard Management Permissions'],
+
+            /* Disbursement Report */
+            ['name' => 'Disbursement Report Index', 'group_name' => 'Disbursement Report Management Permissions'],
+            ['name' => 'Disbursement Report Export', 'group_name' => 'Disbursement Report Management Permissions'],
+
+            /* Collection Report */
+            ['name' => 'Collection Report Index', 'group_name' => 'Collection Report Management Permissions'],
+            ['name' => 'Collection Report Export', 'group_name' => 'Collection Report Management Permissions'],
+
+            /* Arrears Report */
+            ['name' => 'Arrears Report Index', 'group_name' => 'Arrears Report Management Permissions'],
+            ['name' => 'Arrears Report Export', 'group_name' => 'Arrears Report Management Permissions'],
+
+            /* Portfolio Report */
+            ['name' => 'Portfolio Report Index', 'group_name' => 'Portfolio Report Management Permissions'],
+            ['name' => 'Portfolio Report Export', 'group_name' => 'Portfolio Report Management Permissions'],
+
+            /* Fee Report */
+            ['name' => 'Fee Report Index', 'group_name' => 'Fee Report Management Permissions'],
+            ['name' => 'Fee Report Export', 'group_name' => 'Fee Report Management Permissions'],
+
+            /* Write Off Report */
+            ['name' => 'Write Off Report Index', 'group_name' => 'Write Off Report Management Permissions'],
+            ['name' => 'Write Off Report Export', 'group_name' => 'Write Off Report Management Permissions'],
+
+            /* Rejection Report */
+            ['name' => 'Rejection Report Index', 'group_name' => 'Rejection Report Management Permissions'],
+            ['name' => 'Rejection Report Export', 'group_name' => 'Rejection Report Management Permissions'],
         ];
 
-        foreach (['Index', 'Create', 'Update', 'Delete', 'Toggle Status'] as $action) {
-            $permissions[] = ['name' => "Document Type {$action}", 'group_name' => 'Document Type Management Permissions'];
-        }
-
-        foreach (\App\Support\Permissions::DOMAIN as $module => $names) {
-            foreach ($names as $name) {
-                $permissions[] = ['name' => $name, 'group_name' => "{$module} Permissions"];
-            }
-        }
-
-        // Clear Spatie's permission cache so new permissions are visible immediately.
-        app(\Spatie\Permission\PermissionRegistrar::class)->forgetCachedPermissions();
-
-        // Match on name + guard only (the unique key), so renaming a group updates the row
-        // instead of trying to insert a duplicate name and failing.
         foreach ($permissions as $permission) {
-            Permission::firstOrCreate(
-                ['name' => $permission['name'], 'guard_name' => 'api'],
-                ['group_name' => $permission['group_name']],
-            );
+            Permission::firstOrCreate([
+                'name' => $permission['name'],
+                'group_name' => $permission['group_name'],
+                'guard_name' => 'api',
+            ]);
         }
 
         $role = Role::firstOrCreate(['guard_name' => 'api', 'name' => 'Super Admin']);
 
-        // Cannot be deleted (RoleController::destroy blocks protected roles).
-        Role::where('id', $role->id)->update(['is_protected' => true]);
-
         $allPermissions = Permission::all();
         $role->syncPermissions($allPermissions);
 
-        app(\Spatie\Permission\PermissionRegistrar::class)->forgetCachedPermissions();
+        // Kanthuvatti seeders. DatabaseSeeder is a kit file, so they are started here.
+        $this->call([SettingsSeeder::class, ApprovalLevelSeeder::class, CdpRepaymentPlanSeeder::class, MemberDocumentTypeSeeder::class, DocumentTemplateSeeder::class, NotificationRuleSeeder::class, DevAdminSeeder::class]);
+        // 21,000 places: tests that need them call the seeder themselves.
+        if (! app()->runningUnitTests()) {
+            $this->call(TamilNaduTerritorySeeder::class);
+        }
     }
 }

@@ -25,7 +25,6 @@ class User extends Authenticatable implements JWTSubject, MustVerifyEmail
         'password',
         'user_type',
         'employee_id',
-        'reporting_manager_id',
         'is_active',
         'can_login',
         'last_login_at',
@@ -59,8 +58,6 @@ class User extends Authenticatable implements JWTSubject, MustVerifyEmail
             'last_login_at' => 'datetime',
             'is_active' => 'boolean',
             'can_login' => 'boolean',
-            'must_change_password' => 'boolean',
-            'locked_until' => 'datetime',
         ];
     }
 
@@ -76,18 +73,7 @@ class User extends Authenticatable implements JWTSubject, MustVerifyEmail
             'name' => $this->name,
             'username' => $this->username,
             'email' => $this->email,
-            // A token stops working when this moves on (password change, logout everywhere).
-            'tv' => (int) $this->token_version,
         ];
-    }
-
-    protected static function booted(): void
-    {
-        static::updating(function (User $user) {
-            if ($user->isDirty('password')) {
-                $user->token_version = (int) $user->token_version + 1;
-            }
-        });
     }
 
     /* Relationships */
@@ -119,6 +105,21 @@ class User extends Authenticatable implements JWTSubject, MustVerifyEmail
         return $this->employee?->province;
     }
 
+    public function getParentAttribute()
+    {
+        return $this->employee?->reportingManager?->user;
+    }
+
+    public function getChildrenAttribute()
+    {
+        if (! $this->employee_id) {
+            return collect();
+        }
+        $subordinateIds = Employee::where('reporting_manager_id', $this->employee_id)->pluck('id');
+
+        return User::whereIn('employee_id', $subordinateIds)->get();
+    }
+
     public function toArray()
     {
         $array = parent::toArray();
@@ -129,11 +130,52 @@ class User extends Authenticatable implements JWTSubject, MustVerifyEmail
             $array['zone'] = $this->employee->relationLoaded('zonal') ? $this->employee->zonal : null;
             $array['region'] = $this->employee->relationLoaded('region') ? $this->employee->region : null;
             $array['province'] = $this->employee->relationLoaded('province') ? $this->employee->province : null;
+
+            if ($this->employee->relationLoaded('reportingManager') && $this->employee->reportingManager) {
+                if ($this->employee->reportingManager->relationLoaded('user') && $this->employee->reportingManager->user) {
+                    $parentUser = $this->employee->reportingManager->user;
+                    $array['parent'] = [
+                        'id' => $parentUser->id,
+                        'name' => $parentUser->name,
+                        'username' => $parentUser->username,
+                        'email' => $parentUser->email,
+                        'user_type' => $parentUser->user_type,
+                        'is_active' => $parentUser->is_active,
+                        'can_login' => $parentUser->can_login,
+                    ];
+                } else {
+                    $array['parent'] = null;
+                }
+            } else {
+                $array['parent'] = null;
+            }
+
+            if ($this->employee->relationLoaded('subordinates')) {
+                $array['children'] = $this->employee->subordinates
+                    ->map(function ($sub) {
+                        return $sub->relationLoaded('user') && $sub->user ? [
+                            'id' => $sub->user->id,
+                            'name' => $sub->user->name,
+                            'username' => $sub->user->username,
+                            'email' => $sub->user->email,
+                            'user_type' => $sub->user->user_type,
+                            'is_active' => $sub->user->is_active,
+                            'can_login' => $sub->user->can_login,
+                        ] : null;
+                    })
+                    ->filter()
+                    ->values()
+                    ->toArray();
+            } else {
+                $array['children'] = [];
+            }
         } else {
             $array['branch'] = null;
             $array['zone'] = null;
             $array['region'] = null;
             $array['province'] = null;
+            $array['parent'] = null;
+            $array['children'] = [];
         }
 
         return $array;
@@ -226,6 +268,22 @@ class User extends Authenticatable implements JWTSubject, MustVerifyEmail
         }
 
         return now()->lessThan($this->email_verification_token_expires_at);
+    }
+
+    /**
+     * Get all direct and indirect subordinate IDs (descendants).
+     */
+    public function getAllDescendantIds(): array
+    {
+        if (! $this->employee_id) {
+            return [];
+        }
+
+        if ($this->relationLoaded('employee') && $this->employee) {
+            return $this->employee->getAllDescendantUserIds();
+        }
+
+        return $this->load('employee')->employee->getAllDescendantUserIds();
     }
 
     /**

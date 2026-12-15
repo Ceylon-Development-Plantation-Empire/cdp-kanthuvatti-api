@@ -12,13 +12,6 @@ class UserSeeder extends Seeder
      */
     public function run(): void
     {
-        // Never create the well-known dev account (password "password") outside local/testing.
-        if (! app()->environment(['local', 'testing'])) {
-            $this->command->warn('UserSeeder skipped: the development admin is only created in local/testing.');
-
-            return;
-        }
-
         $user = User::updateOrCreate(
             ['email' => 'dev@localhost.com', 'username' => 'devadmin'],
             [

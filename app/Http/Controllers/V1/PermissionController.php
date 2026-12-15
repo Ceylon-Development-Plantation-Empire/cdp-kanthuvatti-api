@@ -27,158 +27,206 @@ class PermissionController extends Controller implements HasMiddleware
 
     public function index(Request $request)
     {
-        $perPage = min((int) $request->get('per_page', 15), 100);
+        try {
+            $perPage = min((int) $request->get('per_page', 15), 100);
 
-        $query = Permission::query();
+            $query = Permission::query();
 
-        if ($request->has('search') && $request->search != '') {
-            $search = $request->search;
-            $query->where(function ($q) use ($search) {
-                $q->where('name', 'LIKE', "%{$search}%")
-                    ->orWhere('guard_name', 'LIKE', "%{$search}%")
-                    ->orWhere('group_name', 'LIKE', "%{$search}%");
-            });
-        }
+            if ($request->has('search') && $request->search != '') {
+                $search = $request->search;
+                $query->where(function ($q) use ($search) {
+                    $q->where('name', 'LIKE', "%{$search}%")
+                        ->orWhere('guard_name', 'LIKE', "%{$search}%")
+                        ->orWhere('group_name', 'LIKE', "%{$search}%");
+                });
+            }
 
-        if ($request->has('guard_name')) {
-            $query->where('guard_name', $request->guard_name);
-        }
+            if ($request->has('guard_name')) {
+                $query->where('guard_name', $request->guard_name);
+            }
 
-        if ($request->has('group_name')) {
-            $query->where('group_name', $request->group_name);
-        }
+            if ($request->has('group_name')) {
+                $query->where('group_name', $request->group_name);
+            }
 
-        $query->orderBy('group_name', 'asc')->orderBy('name', 'asc');
+            $query->orderBy('group_name', 'asc')->orderBy('name', 'asc');
 
-        $permissions = $query->paginate($perPage);
+            $permissions = $query->paginate($perPage);
 
-        if ($permissions->isEmpty()) {
+            if ($permissions->isEmpty()) {
+                return response()->json([
+                    'status' => 'success',
+                    'message' => 'No permissions found',
+                    'data' => [],
+                ], 200);
+            }
+
             return response()->json([
                 'status' => 'success',
-                'message' => 'No permissions found',
-                'data' => [],
+                'message' => 'Permissions retrieved successfully',
+                'data' => $permissions,
             ], 200);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to retrieve permissions',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
         }
-
-        return response()->json([
-            'status' => 'success',
-            'message' => 'Permissions retrieved successfully',
-            'data' => $permissions,
-        ], 200);
     }
 
     public function create() {}
 
     public function store(CreatePermissionRequest $request)
     {
-        $data = $request->validated();
+        try {
+            $data = $request->validated();
 
-        $data['guard_name'] = 'api';
+            $data['guard_name'] = 'api';
 
-        $permission = Permission::create($data);
+            $permission = Permission::create($data);
 
-        $this->logActivity('CREATE', 'Permission', "Created permission: {$permission->name}", $data);
+            $this->logActivity('CREATE', 'Permission', "Created permission: {$permission->name}", $data);
 
-        return response()->json([
-            'status' => 'success',
-            'message' => 'Permission created successfully',
-            'data' => $permission,
-        ], 201);
+            return response()->json([
+                'status' => 'success',
+                'message' => 'Permission created successfully',
+                'data' => $permission,
+            ], 201);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to create permission',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
     public function show(string $id)
     {
-        $permission = Permission::find($id);
+        try {
+            $permission = Permission::find($id);
 
-        if (! $permission) {
+            if (! $permission) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Permission not found',
+                    'data' => [],
+                ], 404);
+            }
+
+            return response()->json([
+                'status' => 'success',
+                'message' => 'Permission retrieved successfully',
+                'data' => $permission,
+            ], 200);
+        } catch (\Throwable $th) {
             return response()->json([
                 'status' => 'error',
-                'message' => 'Permission not found',
-                'data' => [],
-            ], 404);
+                'message' => 'Failed to retrieve permission',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
         }
-
-        return response()->json([
-            'status' => 'success',
-            'message' => 'Permission retrieved successfully',
-            'data' => $permission,
-        ], 200);
     }
 
     public function edit(string $id) {}
 
     public function update(UpdatePermissionRequest $request, string $id)
     {
-        $data = $request->validated();
+        try {
+            $data = $request->validated();
 
-        $permission = Permission::find($id);
+            $permission = Permission::find($id);
 
-        if (! $permission) {
+            if (! $permission) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Permission not found',
+                    'data' => [],
+                ], 404);
+            }
+
+            if (isset($data['guard_name'])) {
+                unset($data['guard_name']);
+            }
+
+            $permission->update($data);
+
+            $this->logActivity('UPDATE', 'Permission', "Updated permission: {$permission->name}", $data);
+
+            return response()->json([
+                'status' => 'success',
+                'message' => 'Permission updated successfully',
+                'data' => $permission,
+            ], 200);
+        } catch (\Throwable $th) {
             return response()->json([
                 'status' => 'error',
-                'message' => 'Permission not found',
-                'data' => [],
-            ], 404);
+                'message' => 'Failed to update permission',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
         }
-
-        if (isset($data['guard_name'])) {
-            unset($data['guard_name']);
-        }
-
-        $permission->update($data);
-
-        $this->logActivity('UPDATE', 'Permission', "Updated permission: {$permission->name}", $data);
-
-        return response()->json([
-            'status' => 'success',
-            'message' => 'Permission updated successfully',
-            'data' => $permission,
-        ], 200);
     }
 
     public function destroy(string $id)
     {
-        $permission = Permission::find($id);
+        try {
+            $permission = Permission::find($id);
 
-        if (! $permission) {
+            if (! $permission) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Permission not found',
+                    'data' => [],
+                ], 404);
+            }
+
+            if ($permission->roles()->count() > 0) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Cannot delete permission. It is assigned to one or more roles.',
+                    'data' => [
+                        'assigned_roles_count' => $permission->roles()->count(),
+                    ],
+                ], 422);
+            }
+
+            $permissionName = $permission->name;
+            $permission->delete();
+
+            $this->logActivity('DELETE', 'Permission', "Deleted permission: {$permissionName}");
+
+            return response()->json([
+                'status' => 'success',
+                'message' => 'Permission deleted successfully',
+            ], 200);
+        } catch (\Throwable $th) {
             return response()->json([
                 'status' => 'error',
-                'message' => 'Permission not found',
-                'data' => [],
-            ], 404);
+                'message' => 'Failed to delete permission',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
         }
-
-        if ($permission->roles()->count() > 0) {
-            return response()->json([
-                'status' => 'error',
-                'message' => 'Cannot delete permission. It is assigned to one or more roles.',
-                'data' => [
-                    'assigned_roles_count' => $permission->roles()->count(),
-                ],
-            ], 422);
-        }
-
-        $permissionName = $permission->name;
-        $permission->delete();
-
-        $this->logActivity('DELETE', 'Permission', "Deleted permission: {$permissionName}");
-
-        return response()->json([
-            'status' => 'success',
-            'message' => 'Permission deleted successfully',
-        ], 200);
     }
 
     public function getPermissionList()
     {
-        $permissions = Permission::orderBy('group_name', 'asc')
-            ->orderBy('name', 'asc')
-            ->get();
+        try {
+            $permissions = Permission::orderBy('group_name', 'asc')
+                ->orderBy('name', 'asc')
+                ->get();
 
-        return response()->json([
-            'status' => 'success',
-            'message' => 'Permissions retrieved successfully',
-            'data' => $permissions,
-        ], 200);
+            return response()->json([
+                'status' => 'success',
+                'message' => 'Permissions retrieved successfully',
+                'data' => $permissions,
+            ], 200);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to retrieve permissions',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 }

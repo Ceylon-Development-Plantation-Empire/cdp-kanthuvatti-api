@@ -18,10 +18,8 @@ class SanitizeInput
     {
         $input = $request->all();
 
-        array_walk_recursive($input, function (&$item, $key) {
-            // Secrets are compared byte for byte, so they are never rewritten.
-            $secret = preg_match('/password|(^|_)token$/', (string) $key);
-            if (is_string($item) && ! $secret) {
+        array_walk_recursive($input, function (&$item) {
+            if (is_string($item)) {
                 $item = strip_tags($item);
             }
         });

@@ -28,7 +28,6 @@ class UpdateUserRequest extends FormRequest
         $employeeId = $userObj?->employee_id ?? 'NULL';
 
         return [
-            'reporting_manager_id' => ['nullable', 'integer', 'exists:users,id', new \App\Rules\ReportingManager((int) $this->route('user'))],
             'name' => 'sometimes|string|max:255',
             'username' => 'sometimes|string|max:255|unique:users,username,'.$id,
             'email' => 'nullable|email|max:255|unique:users,email,'.$id,
@@ -38,13 +37,14 @@ class UpdateUserRequest extends FormRequest
 
             // Staff specific validation (embedded employee details)
             'employee_code' => 'sometimes|string|unique:employees,employee_code,'.$employeeId,
-            'id_number' => ['sometimes', 'string', new \App\Rules\UniqueIdNumber($userObj?->employee_id)],
+            'id_number' => 'sometimes|string|unique:employees,id_number,'.$employeeId,
             'phone' => 'nullable|string',
             'branch_id' => 'nullable|exists:branches,id',
             'zonal_id' => 'nullable|exists:zonals,id',
             'region_id' => 'nullable|exists:regions,id',
             'province_id' => 'nullable|exists:provinces,id',
             'designation_id' => 'nullable|exists:designations,id',
+            'reporting_manager_id' => 'nullable|exists:employees,id',
 
             'is_active' => 'sometimes|boolean',
             'can_login' => 'sometimes|boolean',
