@@ -81,19 +81,10 @@ final class SensitiveValue
             return hash('sha256', $configured, true);
         }
 
-        return hash_hmac('sha256', $name, (string) config('app.key'), true);
-    }
+        if (! app()->environment(['local', 'testing'])) {
+            throw new RuntimeException("credin.{$name} must be set in this environment.");
+        }
 
-    /** Called at boot: only local and testing may run on keys derived from APP_KEY. */
-    public static function assertConfigured(string $environment): void
-    {
-        if (in_array($environment, ['local', 'testing'], true)) {
-            return;
-        }
-        foreach (['data_key', 'hash_key'] as $name) {
-            if (! config("credin.{$name}")) {
-                throw new RuntimeException("credin.{$name} must be set in the {$environment} environment.");
-            }
-        }
+        return hash_hmac('sha256', $name, (string) config('app.key'), true);
     }
 }
