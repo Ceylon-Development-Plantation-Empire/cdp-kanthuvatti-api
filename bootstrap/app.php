@@ -1,27 +1,18 @@
 <?php
 
-use App\Exceptions\BusinessException;
-use App\Http\Middleware\EnsureAccountActive;
 use App\Http\Middleware\ForceHttps;
 use App\Http\Middleware\SanitizeInput;
 use App\Http\Middleware\SecurityHeaders;
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Auth\AuthenticationException;
-use Illuminate\Database\Eloquent\ModelNotFoundException;
-use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
-use Illuminate\Http\Exceptions\ThrottleRequestsException;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Validation\ValidationException;
-use PHPOpenSourceSaver\JWTAuth\Exceptions\JWTException;
-use Spatie\Permission\Exceptions\UnauthorizedException;
 use Spatie\Permission\Middleware\PermissionMiddleware;
 use Spatie\Permission\Middleware\RoleMiddleware;
-use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
-use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
@@ -31,7 +22,6 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
-        $middleware->api(prepend: [\App\Http\Middleware\SetLocale::class]);
         $middleware->api(append: [
             ForceHttps::class,
             SanitizeInput::class,
@@ -47,61 +37,35 @@ return Application::configure(basePath: dirname(__DIR__))
             'role' => RoleMiddleware::class,
             'sanitize.input' => SanitizeInput::class,
             'security.headers' => SecurityHeaders::class,
-            'account.active' => EnsureAccountActive::class,
-            'password.changed' => \App\Http\Middleware\EnsurePasswordChanged::class,
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
-        $isApi = fn (Request $r) => $r->is('api/*') || $r->expectsJson();
-        $json = fn (string $message, int $status, array $extra = []) => response()->json(['status' => 'error', 'message' => $message] + $extra, $status);
 
-        $exceptions->shouldRenderJsonWhen(fn (Request $r) => $isApi($r));
-
-        $exceptions->render(fn (ValidationException $e, Request $r) => $isApi($r)
-            ? $json('Validation failed', 422, ['errors' => $e->errors()]) : null);
-
-        $exceptions->render(fn (AuthenticationException $e, Request $r) => $isApi($r) ? $json('Unauthenticated', 401) : null);
-        $exceptions->render(fn (JWTException $e, Request $r) => $isApi($r) ? $json('Invalid or expired token', 401) : null);
-
-        $exceptions->render(fn (UnauthorizedException|AuthorizationException $e, Request $r) => $isApi($r)
-            ? $json('You do not have permission to perform this action', 403) : null);
-
-        $exceptions->render(function (NotFoundHttpException $e, Request $r) use ($isApi, $json) {
-            if (! $isApi($r)) {
-                return null;
+        // Handle JWT / Auth exceptions (unauthenticated)
+        $exceptions->render(function (AuthenticationException $e, $request) {
+            if ($request->is('api/*')) {
+                return response()->json([
+                    'message' => 'Unauthenticated.',
+                    'error' => 'Token not provided or invalid',
+                ], 401);
             }
-            $prev = $e->getPrevious();
-            $name = $prev instanceof ModelNotFoundException ? class_basename($prev->getModel()) : 'Resource';
-
-            return $json("{$name} not found", 404);
         });
 
-        $exceptions->render(fn (ThrottleRequestsException $e, Request $r) => $isApi($r) ? $json('Too many requests', 429) : null);
-
-        $exceptions->render(fn (BusinessException $e, Request $r) => $isApi($r) ? $json($e->getMessage(), $e->status) : null);
-
-        $exceptions->render(function (QueryException $e, Request $r) use ($isApi, $json) {
-            if (! $isApi($r)) {
-                return null;
-            }
-            if (($e->errorInfo[1] ?? null) === 1062) {
-                return $json('Duplicate record', 409);
-            }
-            if (($e->errorInfo[1] ?? null) === 1451) {
-                return $json('Record is in use and cannot be deleted', 409);
-            }
-
-            return null;
+        // Convert validation errors to JSON for APIs
+        $exceptions->render(function (ValidationException $e) {
+            return new JsonResponse([
+                'message' => 'Validation failed',
+                'errors' => $e->errors(),
+            ], 422);
         });
 
-        $exceptions->render(function (\Throwable $e, Request $r) use ($isApi, $json) {
-            if (! $isApi($r)) {
-                return null;
+        // Catch-all exception format for API
+        $exceptions->render(function (\PHPOpenSourceSaver\JWTAuth\Exceptions\JWTException $e, Request $request) {
+            if ($request->is('api/*')) {
+                return response()->json([
+                    'message' => 'Token error',
+                    'error' => $e->getMessage(),
+                ], 401);
             }
-            if ($e instanceof HttpExceptionInterface) {
-                return $json($e->getMessage() ?: 'Request failed', $e->getStatusCode());
-            }
-
-            return $json('Internal server error', 500);
         });
     })->create();

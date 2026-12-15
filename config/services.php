@@ -40,13 +40,7 @@ return [
         'send_url' => env('DIALOG_SMS_SEND_URL', 'https://e-sms.dialog.lk/api/v2/sms'),
         'username' => env('DIALOG_SMS_USERNAME'),
         'password' => env('DIALOG_SMS_PASSWORD'),
-        'mask' => env('DIALOG_SMS_MASK', 'CDP EMPIRE'),
-    ],
-
-    'sms' => [
-        'api_key' => env('SMS_API_KEY'),
-        'sender_id' => env('SMS_SENDER_ID'),
-        'dlt_entity_id' => env('SMS_DLT_ENTITY_ID'),
+        'mask' => env('DIALOG_SMS_MASK'),
     ],
 
 ];

@@ -1,0 +1,10 @@
+{
+    "name": "cdp/kanthuvatti-provider",
+    "description": "Declares App\\Providers\\KanthuvattiServiceProvider for package discovery, because bootstrap/providers.php is a kit file.",
+    "version": "1.0.0",
+    "extra": {
+        "laravel": {
+            "providers": ["App\\Providers\\KanthuvattiServiceProvider"]
+        }
+    }
+}
