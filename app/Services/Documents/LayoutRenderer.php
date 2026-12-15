@@ -2,154 +2,126 @@
 
 namespace App\Services\Documents;
 
+use Illuminate\Support\Facades\Storage;
+
 /**
  * Turns a stored layout into a PDF. Preview and print both come through here, so they cannot differ.
  * A layout holds data only: every text is escaped and every style value is a number or from a list.
  */
 class LayoutRenderer
 {
-    public const FONTS = ['notosans', 'dejavusans', 'freesans', 'freeserif'];
-
-    public const BLOCKS = ['header', 'field_grid', 'photos', 'table', 'text', 'signature_row', 'approver_row', 'footer'];
-
-    /** Values a field or a {placeholder} may show. */
-    public const SOURCES = [
-        'member.name', 'member.code', 'member.husband_name', 'member.address', 'member.district', 'member.mobile1', 'member.mobile2', 'member.joined_on', 'member.aadhaar_masked',
-        'branch.name', 'centre.code', 'centre.name', 'centre.leader_name', 'group.code',
-        'loan.no', 'loan.date', 'loan.end_date', 'loan.amount', 'loan.amount_words', 'loan.term', 'loan.purpose', 'loan.documentation_fee',
-        'loan.principal', 'loan.total_interest', 'loan.total_payable', 'loan.place', 'witness.1', 'witness.2',
-        'sheet.date', 'sheet.centre', 'sheet.expected', 'template.title', 'template.note',
-    ];
-
-    /** Columns a table may show, by what fills it. */
-    public const ROWS = [
-        'schedule' => ['installment_no', 'due_date', 'principal_due', 'interest_due', 'total_due'],
-        'collection_lines' => ['group', 'member_code', 'member_name', 'loan_no', 'expected', 'received', 'signature'],
-    ];
-
-    public const LOGO_PATH = '#^template-logos/[A-Za-z0-9]+\.(png|jpg|jpeg)$#';
-
-    public function __construct(private MpdfRenderer $renderer) {}
+    public function __construct(private readonly MpdfRenderer $renderer) {}
 
     /**
      * @param  array<string, mixed>  $layout
-     * @param  array{values: array<string, mixed>, rows?: list<array<string, mixed>>, approvers?: list<string>, photos?: array<string, ?string>}  $data
+     * @param  array{values: array<string, string>, rows: array<string, list<array<string, string>>>, approvers: list<string>, photos: array<string, ?string>}  $data
      */
-    public function pdf(array $layout, array $data, string $locale, string $documentNo, string $printedAt): PdfResult
+    public function pdf(array $layout, array $data, string $locale, string $documentNo, string $printedAt, string $title): PdfResult
     {
-        $table = collect($layout['blocks'])->firstWhere('type', 'table');
-        $count = count($data['rows'] ?? []);
-
-        // A table marked to stay on one page is tightened first, and paginated only if that is not enough.
-        if ($table && ! empty($table['fit_one_page']) && $count > 0) {
-            $perColumn = max((int) ($table['rows_per_column'] ?? 20), (int) ceil($count / max(1, (int) ($table['split'] ?? 1))));
-            if ($perColumn <= (int) ($table['max_rows_per_column'] ?? $perColumn)) {
-                foreach ([1.0, 0.92, 0.85] as $scale) {
-                    $pdf = $this->output($layout, $data, $locale, $documentNo, $printedAt, $scale, $perColumn);
-                    if ($pdf->pages === 1) {
-                        return $pdf;
-                    }
-                }
-            }
-        }
-
-        return $this->output($layout, $data, $locale, $documentNo, $printedAt, 1.0, (int) ($table['rows_per_column'] ?? 0));
-    }
-
-    private function output(array $layout, array $data, string $locale, string $documentNo, string $printedAt, float $scale, int $perColumn): PdfResult
-    {
-        // The running header and footer follow the document's language, not the screen's.
+        // The page footer follows the document's language, not the screen's.
         $screen = app()->getLocale();
         app()->setLocale($locale);
         try {
-            $header = collect($layout['blocks'])->firstWhere('type', 'header');
+            $placed = ($layout['version'] ?? 1) === 2;
+            // Placed elements are measured from the paper's corner, so the writer is given no margins.
+            $page = $placed ? ['margins' => array_fill_keys(['top', 'right', 'bottom', 'left'], 0)] + $layout['page'] : $layout['page'];
 
-            return $this->renderer->render(
-                $this->html($layout, $data, $locale, $scale, $perColumn),
-                $documentNo,
-                $printedAt,
-                $layout['page']['size'] ?? 'A4',
-                $layout['page']['orientation'] ?? 'P',
-                ['margins' => $layout['page']['margins'] ?? [], 'title' => (string) ($data['values']['template.title'] ?? '') ?: $this->pick($header['title'] ?? null, $locale)],
-            );
+            return $this->renderer->render($this->html($layout, $data, $locale, ['document_no' => $documentNo, 'printed_at' => $printedAt]), $documentNo, $printedAt, $page, $title, $placed);
         } finally {
             app()->setLocale($screen);
         }
     }
 
-    public function html(array $layout, array $data, string $locale, float $scale = 1.0, int $perColumn = 0): string
+    public function html(array $layout, array $data, string $locale, array $context = []): string
     {
+        if (($layout['version'] ?? 1) === 2) {
+            return (new ElementRenderer)->html($layout, $data, $locale, $context);
+        }
         $style = $layout['style'] ?? [];
-        $number = fn (string $key, float $default) => (float) ($style[$key] ?? $default);
-        $base = $number('base_font_size', 9.5) * $scale;
-        $heading = $number('heading_font_size', 11.5) * $scale;
-        $cell = $number('table_font_size', 8) * $scale;
-        $pad = $number('section_padding', 1.2) * $scale;
-        $line = $number('line_height', 1.3);
-        $font = in_array($style['latin_font'] ?? '', self::FONTS, true) ? $style['latin_font'] : 'notosans';
-        $kind = in_array($style['border_style'] ?? '', ['solid', 'dashed', 'dotted', 'none'], true) ? $style['border_style'] : 'solid';
-        $border = $number('border_width', 0.25).'mm '.$kind.' #000';
+        $base = $style['base_size'] ?? 10;
+        $line = $style['line_height'] ?? 1.3;
+        $border = ($style['border_width'] ?? 0.25).'mm solid '.Catalog::PALETTE[$style['border_color'] ?? 'black'];
+        $latin = config('documents.font_latin');
 
         $html = "<style>
-            body { font-family: {$font}; font-size: {$base}pt; line-height: {$line}; color: #000; }
+            body { font-family: {$latin}; font-size: {$base}pt; line-height: {$line}; }
             table { width: 100%; border-collapse: collapse; }
-            td, th { padding: {$pad}mm 2mm; vertical-align: top; }
+            td, th { padding: 1.2mm 2mm; vertical-align: top; }
             .box td, .box th, td.box { border: {$border}; }
-            .section { text-align: center; font-weight: bold; font-size: {$heading}pt; padding: 2mm; border: {$border}; }
-            .value { font-weight: bold; }
-            .rows { font-size: {$cell}pt; }
+            .section { text-align: center; font-weight: bold; padding: 2mm; border: {$border}; }
             .rows th { background-color: #f2f2f2; border: {$border}; }
-            .rows td { border: {$border}; }
+            .rows td { border: {$border}; height: 6mm; }
+            p { margin: 0 0 1.5mm 0; }
         </style>";
 
         foreach ($layout['blocks'] as $block) {
-            $title = $this->placeholders($this->pick($block['title'] ?? null, $locale), $data, plain: true);
-            if ($title !== '' && $block['type'] !== 'header') {
-                $html .= "<div class=\"section\">{$title}</div>";
-            }
-            $html .= match ($block['type']) {
-                'header' => $this->header($block, $layout, $data, $locale),
-                'field_grid' => $this->grid($block, $style, $data, $locale),
-                'photos' => '<table><tr><td>'.$this->photos($block['boxes'] ?? [], $style, $data, $locale).'</td></tr></table>',
-                'table' => $this->table($block, $data, $locale, $perColumn),
-                'text' => ($body = $this->paragraphs($this->pick($block['text'] ?? null, $locale), $data)) === '' ? '' : '<table class="box"><tr><td>'.$body.'</td></tr></table>',
+            $body = match ($block['type']) {
+                'header' => $this->header($block, $data, $locale),
+                'field_grid' => $this->grid($block, $data, $locale),
+                'photo_box' => '<table><tr><td style="text-align: '.($block['align'] ?? 'left').';">'.$this->photos($block['slots'], $data, $locale).'</td></tr></table>',
+                'text' => $this->text($block, $data, $locale),
+                'table' => $this->table($block, $data, $locale),
                 'signature_row' => $this->signatures($block, $data, $locale),
                 'approver_row' => $this->approvers($block, $data, $locale),
-                'footer' => '<div style="font-size: '.($base - 1.5).'pt; margin-top: 2mm;">'.$this->paragraphs($this->pick($block['text'] ?? null, $locale), $data).'</div>',
+                'divider' => '<hr style="margin: 1mm 0;" />',
+                'spacer' => '<div style="height: '.$block['height'].'mm;"></div>',
+                'image' => $this->image($block),
                 default => '',
             };
+            $title = $this->fill($this->pick($block['title'] ?? null, $locale), $data);
+            if ($title !== '' && $block['type'] !== 'header') {
+                $body = "<div class=\"section\">{$title}</div>".$body;
+            }
+            $css = $this->css($block);
+            $html .= $css === '' ? $body : "<div style=\"{$css}\">{$body}</div>";
         }
 
         return $html;
     }
 
-    private function header(array $block, array $layout, array $data, string $locale): string
+    private function css(array $block): string
     {
-        $logo = $layout['logo'] ?? [];
-        $path = preg_match(self::LOGO_PATH, (string) ($logo['path'] ?? ''))
-            ? \Illuminate\Support\Facades\Storage::disk('private')->path($logo['path'])
-            : resource_path('images/cdp-logo.png');
-        $width = (float) ($logo['width'] ?? 38);
-        $height = (float) ($logo['reserved_height'] ?? 0);
-        $image = ! empty($block['logo']) && is_file($path) ? '<img src="'.e($path).'" style="width: '.$width.'mm;">' : '';
-        $text = '<div style="font-size: 18pt; font-weight: bold;">'.e($this->pick($block['title'] ?? null, $locale)).'</div>'
-            .'<div style="font-size: 11pt; font-weight: bold;">'.nl2br(e($this->pick($block['subtitle'] ?? null, $locale))).'</div>';
-        $align = $logo['align'] ?? 'left';
+        $css = [
+            isset($block['size']) ? "font-size: {$block['size']}pt" : null,
+            empty($block['bold']) ? null : 'font-weight: bold',
+            empty($block['italic']) ? null : 'font-style: italic',
+            empty($block['underline']) ? null : 'text-decoration: underline',
+            isset($block['align']) ? "text-align: {$block['align']}" : null,
+            isset($block['color']) ? 'color: '.Catalog::PALETTE[$block['color']] : null,
+            isset($block['space_before']) ? "margin-top: {$block['space_before']}mm" : null,
+            isset($block['line_height']) ? "line-height: {$block['line_height']}" : null,
+        ];
 
-        if ($image === '' || $align === 'center') {
-            return '<table class="box"><tr><td style="text-align: center;">'.($image === '' ? '' : $image.'<br>').$text.'</td></tr></table>';
-        }
-        $imageCell = '<td style="width: '.($width + 6).'mm; text-align: center;'.($height ? " height: {$height}mm;" : '').'">'.$image.'</td>';
-        $textCell = '<td style="text-align: center;">'.$text.'</td>';
-
-        return '<table class="box"><tr>'.($align === 'right' ? $textCell.$imageCell : $imageCell.$textCell).'</tr></table>';
+        return implode('; ', array_filter($css));
     }
 
-    private function grid(array $block, array $style, array $data, string $locale): string
+    private function box(array $block): string
     {
-        $columns = max(1, min(4, (int) ($block['columns'] ?? 1)));
-        $fields = array_values(array_filter($block['fields'] ?? [], fn (array $f) => ($f['visible'] ?? true)
-            && (empty($f['hide_if_empty']) || (string) ($data['values'][$f['source'] ?? ''] ?? '') !== '')));
+        return ($block['border'] ?? true) ? ' class="box"' : '';
+    }
+
+    private function header(array $block, array $data, string $locale): string
+    {
+        $logo = $block['logo'] ?? null;
+        $path = match (true) {
+            $logo === 'default' => resource_path('images/cdp-logo.png'),
+            $logo !== null => $this->asset($logo),
+            default => null,
+        };
+        $width = $block['logo_width'] ?? 38;
+        $size = ($block['size'] ?? 18);
+        $text = '<div style="font-size: '.$size.'pt; font-weight: bold;">'.$this->fill($this->pick($block['title'] ?? null, $locale), $data).'</div>'
+            .'<div style="font-size: '.round($size * 0.6, 1).'pt; font-weight: bold;">'.nl2br($this->fill($this->pick($block['subtitle'] ?? null, $locale), $data)).'</div>';
+        $image = $path ? '<td style="width: '.($width + 6).'mm; text-align: center;"><img src="'.e($path).'" style="width: '.$width.'mm;" /></td>' : '';
+
+        return '<table'.$this->box($block).'><tr>'.$image.'<td style="text-align: center; vertical-align: middle;">'.$text.'</td></tr></table>';
+    }
+
+    private function grid(array $block, array $data, string $locale): string
+    {
+        $columns = $block['columns'] ?? 1;
+        $fields = array_values(array_filter($block['fields'], fn (array $f) => ($f['visible'] ?? true)
+            && (empty($f['hide_if_empty']) || $this->value($data, $f['source'] ?? null) !== '')));
         if ($fields === []) {
             return '';
         }
@@ -158,75 +130,87 @@ class LayoutRenderer
         $rows = [[]];
         $used = 0;
         foreach ($fields as $field) {
-            $span = max(1, min($columns, (int) ($field['width'] ?? 1)));
+            $span = min($columns, $field['span'] ?? 1);
             if ($used + $span > $columns) {
                 $rows[] = [];
                 $used = 0;
             }
-            $rows[count($rows) - 1][] = $field + ['span' => $span];
+            $rows[count($rows) - 1][] = $field + ['width' => $span];
             $used += $span;
         }
 
-        $label = (float) ($style['label_width'] ?? 26) / $columns;
+        $label = ($block['label_width'] ?? 36) / $columns;
         $value = 100 / $columns - $label;
-        $stacked = ! empty($block['stacked']);
-        $html = '<table class="box">';
+        $html = '<table'.$this->box($block).'>';
         foreach ($rows as $row) {
             $top = $bottom = '';
             foreach ($row as $field) {
-                $name = e($this->pick($field['label'] ?? null, $locale));
-                $shown = '<b>'.nl2br(e((string) ($data['values'][$field['source'] ?? ''] ?? ''))).'</b>';
-                $span = $field['span'];
-                if ($stacked) {
-                    $top .= '<td colspan="'.$span.'" style="width: '.(100 / $columns * $span).'%;">'.$name.'</td>';
-                    $bottom .= '<td colspan="'.$span.'">'.$shown.'</td>';
+                $name = $this->fill($this->pick($field['label'], $locale), $data);
+                $shown = '<b>'.nl2br(e($this->value($data, $field['source'] ?? null))).'</b>';
+                $span = $field['width'];
+                if (! empty($block['stacked'])) {
+                    $top .= '<td colspan="'.$span.'" style="width: '.(100 / $columns * $span).'%; text-align: center;">'.$name.'</td>';
+                    $bottom .= '<td colspan="'.$span.'" style="text-align: center; height: 8mm;">'.$shown.'</td>';
                 } else {
                     $top .= '<td style="width: '.$label.'%; text-align: right;">'.$name.' :</td>'
                         .'<td colspan="'.($span * 2 - 1).'" style="width: '.($value + 100 / $columns * ($span - 1)).'%;">'.$shown.'</td>';
                 }
             }
-            $html .= "<tr>{$top}</tr>".($stacked ? "<tr>{$bottom}</tr>" : '');
+            $html .= "<tr>{$top}</tr>".($bottom === '' ? '' : "<tr>{$bottom}</tr>");
         }
         $html .= '</table>';
 
         if (empty($block['photos'])) {
             return $html;
         }
+        $needed = array_sum(array_map(fn (array $slot) => ($slot['width'] ?? 30) + 6, $block['photos']));
 
-        return '<table><tr><td style="width: 66%; padding: 0;">'.$html.'</td><td style="padding: 0 0 0 2mm;">'.$this->photos($block['photos'], $style, $data, $locale).'</td></tr></table>';
+        return '<table'.$this->box($block).'><tr><td style="padding: 0;">'.$html.'</td><td style="width: '.$needed.'mm; padding: 1mm 0 1mm 2mm;">'
+            .$this->photos($block['photos'], $data, $locale).'</td></tr></table>';
     }
 
-    private function photos(array $boxes, array $style, array $data, string $locale): string
+    private function photos(array $slots, array $data, string $locale): string
     {
-        $width = (float) ($style['photo_width'] ?? 30);
-        $height = (float) ($style['photo_height'] ?? 37);
         $cells = '';
-        foreach ($boxes as $box) {
-            $path = $data['photos'][$box] ?? null;
-            $inside = $path ? '<img src="'.e($path).'" style="width: '.($width - 2).'mm; height: '.($height - 2).'mm;">'
-                : e(__('application.'.($box === 'member' ? 'photo_member' : 'photo_husband'), [], $locale));
-            $cells .= '<td style="width: '.$width.'mm; height: '.$height.'mm; border: 0.3mm solid #000; text-align: center; vertical-align: middle; font-size: 7.5pt;">'.$inside.'</td><td style="width: 2mm;"></td>';
+        foreach ($slots as $slot) {
+            $width = $slot['width'] ?? 30;
+            $height = $slot['height'] ?? 37;
+            $path = $data['photos'][$slot['source']] ?? null;
+            $inside = $path ? '<img src="'.e($path).'" style="width: '.($width - 2).'mm; height: '.($height - 2).'mm;" />'
+                : e(Catalog::PHOTOS[$slot['source']][$locale].' - '.__('application.paste_photo', [], $locale));
+            $cells .= '<td style="width: '.$width.'mm; height: '.$height.'mm; border: 0.3mm solid #000; text-align: center; vertical-align: middle; font-size: 7pt;">'.$inside.'</td><td style="width: 3mm;"></td>';
         }
 
         return "<table style=\"width: auto;\"><tr>{$cells}</tr></table>";
     }
 
-    private function table(array $block, array $data, string $locale, int $perColumn): string
+    private function text(array $block, array $data, string $locale): string
     {
-        $headers = $block['headers'] ?? [];
-        $rows = $data['rows'] ?? [];
-        $split = max(1, min(3, (int) ($block['split'] ?? 1)));
+        $html = '';
+        foreach (preg_split('/\R{2,}/', $this->pick($block['text'], $locale)) as $paragraph) {
+            $html .= '<p>'.nl2br($this->rich($this->fill($paragraph, $data, blank: true))).'</p>';
+        }
 
-        $one = function (array $rows) use ($headers, $locale): string {
-            $html = '<table class="rows" autosize="1"><thead><tr>';
-            foreach ($headers as $h) {
-                $html .= '<th style="'.$this->column($h).'">'.e($this->pick($h['label'] ?? null, $locale)).'</th>';
+        return ($block['border'] ?? true) ? '<table class="box"><tr><td style="text-align: '.($block['align'] ?? 'justify').';">'.$html.'</td></tr></table>' : $html;
+    }
+
+    private function table(array $block, array $data, string $locale): string
+    {
+        $columns = $block['columns'];
+        $rows = is_int($block['rows']) ? array_fill(0, $block['rows'], []) : ($data['rows'][$block['rows']] ?? []);
+        $split = $block['split'] ?? 1;
+
+        $one = function (array $part) use ($columns, $locale, $data): string {
+            $html = '<table class="rows"><thead><tr>';
+            foreach ($columns as $column) {
+                $html .= '<th style="'.$this->column($column).'">'.$this->fill($this->pick($column['header'], $locale), $data).'</th>';
             }
             $html .= '</tr></thead><tbody>';
-            foreach ($rows as $row) {
+            foreach ($part as $row) {
                 $html .= '<tr>';
-                foreach ($headers as $h) {
-                    $html .= '<td style="'.$this->column($h).'">'.e((string) ($row[$h['key']] ?? '')).'</td>';
+                foreach ($columns as $column) {
+                    $key = isset($column['source']) ? explode('.', $column['source'], 2)[1] : null;
+                    $html .= '<td style="'.$this->column($column).'">'.e((string) ($row[$key] ?? '')).'</td>';
                 }
                 $html .= '</tr>';
             }
@@ -238,59 +222,52 @@ class LayoutRenderer
         if ($split === 1) {
             return $one($rows);
         }
-
-        $perColumn = $perColumn ?: 20;
-        $pages = [];
-        foreach (array_chunk($rows, $perColumn * $split) as $page) {
-            $html = '<table><tr>';
-            for ($i = 0; $i < $split; $i++) {
-                $part = array_slice($page, $i * $perColumn, $perColumn);
-                $html .= '<td style="width: '.(100 / $split).'%; padding: 0 1mm;">'.($part ? $one($part) : '').'</td>';
-            }
-            $pages[] = $html.'</tr></table>';
-        }
-
-        return implode('<pagebreak />', $pages);
-    }
-
-    private function column(array $header): string
-    {
-        $align = in_array($header['align'] ?? '', ['left', 'center', 'right'], true) ? $header['align'] : 'left';
-
-        return "text-align: {$align};".(isset($header['width']) ? ' width: '.(float) $header['width'].'mm;' : '');
-    }
-
-    private function signatures(array $block, array $data, string $locale): string
-    {
-        $signers = $block['signers'] ?? [];
-        if ($signers === []) {
-            return '';
-        }
-        $height = (float) ($block['height'] ?? 22);
-        $width = 100 / count($signers);
-        $html = '<table class="box"><tr>';
-        foreach ($signers as $signer) {
-            $value = e((string) ($data['values'][$signer['source'] ?? ''] ?? ''));
-            $label = e($this->pick($signer['label'] ?? null, $locale));
-            $inline = ! empty($signer['inline']);
-            $html .= '<td style="width: '.$width.'%; height: '.$height.'mm; vertical-align: bottom; text-align: '.($inline ? 'left' : 'center').';">'
-                .($inline ? "{$label} &nbsp; {$value}" : ($value === '' ? '' : "{$value}<br>").$label).'</td>';
+        $per = max($block['rows_per_column'] ?? 25, (int) ceil(count($rows) / $split));
+        $html = '<table><tr>';
+        for ($i = 0; $i < $split; $i++) {
+            $part = array_slice($rows, $i * $per, $per);
+            $html .= '<td style="width: '.(100 / $split).'%; padding: 0 1mm;">'.($part ? $one($part) : '').'</td>';
         }
 
         return $html.'</tr></table>';
     }
 
-    /** One box for each active approval level, after the boxes the layout asks for. */
+    private function column(array $column): string
+    {
+        return 'text-align: '.($column['align'] ?? 'left').';'.(isset($column['width']) ? " width: {$column['width']}mm;" : '');
+    }
+
+    private function signatures(array $block, array $data, string $locale): string
+    {
+        if ($block['signers'] === []) {
+            return '';
+        }
+        $height = $block['height'] ?? 22;
+        $lead = $this->lead($block, $data, $locale);
+        $width = ($lead === '' ? 100 : 75) / count($block['signers']);
+        $html = '<table'.$this->box($block).'><tr>';
+        if ($lead !== '') {
+            $html .= '<td style="width: 25%; height: '.$height.'mm; vertical-align: bottom;">'.$lead.'</td>';
+        }
+        foreach ($block['signers'] as $signer) {
+            $value = e($this->value($data, $signer['source'] ?? null));
+            $label = $this->fill($this->pick($signer['label'], $locale), $data);
+            $inline = ! empty($signer['inline']);
+            $html .= '<td style="width: '.$width.'%; height: '.$height.'mm; vertical-align: bottom; text-align: '.($inline ? 'left' : 'center').';">'
+                .($inline ? "{$label} &#160; {$value}" : ($value === '' ? '' : "{$value}<br />").$label).'</td>';
+        }
+
+        return $html.'</tr></table>';
+    }
+
+    /** One box for each active loan approval level, after the lines the layout asks for. */
     private function approvers(array $block, array $data, string $locale): string
     {
-        $height = (float) ($block['height'] ?? 24);
-        $names = $data['approvers'] ?? [];
-        $lead = implode('<br>', array_map(
-            fn (array $field) => e($this->pick($field['label'] ?? null, $locale)).' : '.e((string) ($data['values'][$field['source'] ?? ''] ?? '')),
-            $block['lead'] ?? [],
-        ));
-        $html = '<table class="box"><tr>';
-        if ($lead !== '') {
+        $height = $block['height'] ?? 24;
+        $names = $data['approvers'];
+        $lead = $this->lead($block, $data, $locale);
+        $html = '<table'.$this->box($block).'><tr>';
+        if ($lead !== '' || $names === []) {
             $html .= '<td style="width: 25%; height: '.$height.'mm; vertical-align: bottom;">'.$lead.'</td>';
         }
         foreach ($names as $name) {
@@ -300,56 +277,53 @@ class LayoutRenderer
         return $html.'</tr></table>';
     }
 
-    private function paragraphs(string $text, array $data): string
+    /** Lines such as place and date, in the first cell of a row of boxes. */
+    private function lead(array $block, array $data, string $locale): string
     {
-        $html = '';
-        foreach (preg_split('/\R{2,}/', $text) as $paragraph) {
-            // An empty note leaves no empty paragraph behind.
-            if (trim($paragraph) === '{template.note}' && (string) ($data['values']['template.note'] ?? '') === '') {
-                continue;
-            }
-            $html .= '<p style="text-align: justify;">'.nl2br($this->placeholders($paragraph, $data)).'</p>';
-        }
-
-        return $html;
+        return implode('<br />', array_map(
+            fn (array $field) => $this->fill($this->pick($field['label'], $locale), $data).' : '.e($this->value($data, $field['source'] ?? null)),
+            $block['lead'] ?? [],
+        ));
     }
 
-    /** Escapes the text, then puts the values in. A missing value leaves dots to write on. */
-    private function placeholders(string $text, array $data, bool $plain = false): string
+    private function image(array $block): string
     {
-        return preg_replace_callback('/\{([a-z]+\.[a-z0-9_]+)\}/', function (array $match) use ($data, $plain) {
-            if (! in_array($match[1], self::SOURCES, true)) {
-                return $match[0];
-            }
-            $value = (string) ($data['values'][$match[1]] ?? '');
-            if ($plain) {
-                return e($value);
-            }
+        $image = '<img src="'.e($this->asset($block['asset'])).'" style="width: '.$block['width'].'mm;" />';
+        if (($block['position'] ?? 'flow') !== 'absolute') {
+            return '<div>'.$image.'</div>';
+        }
 
-            return $match[1] === 'template.note' ? e($value) : '<b>'.e($value === '' ? str_repeat('.', 50) : $value).'</b>';
+        return '<div style="position: absolute; left: '.($block['x'] ?? 0).'mm; top: '.($block['y'] ?? 0).'mm; width: '.$block['width'].'mm;">'.$image.'</div>';
+    }
+
+    private function asset(string $name): string
+    {
+        return Storage::disk('private')->path("uploads/template-assets/{$name}");
+    }
+
+    private function value(array $data, ?string $source): string
+    {
+        return $source === null ? '' : (string) ($data['values'][$source] ?? '');
+    }
+
+    /** Escapes the text, then puts the values in. A missing value in running text leaves dots to write on. */
+    private function fill(string $text, array $data, bool $blank = false): string
+    {
+        return preg_replace_callback('/\{([a-z_]+\.[a-z0-9_.]+)\}/', function (array $match) use ($data, $blank) {
+            $value = $this->value($data, $match[1]);
+
+            return $blank ? '<b>'.e($value === '' ? str_repeat('.', 40) : $value).'</b>' : e($value);
         }, e($text));
+    }
+
+    /** **bold**, *italic* and __underline__, applied to text that is already escaped. */
+    private function rich(string $html): string
+    {
+        return preg_replace(['/\*\*(.+?)\*\*/s', '/\*(.+?)\*/s', '/__(.+?)__/s'], ['<b>$1</b>', '<i>$1</i>', '<u>$1</u>'], $html);
     }
 
     private function pick(?array $text, string $locale): string
     {
         return (string) (($text[$locale] ?? null) ?: ($text['en'] ?? null) ?: ($text['ta'] ?? '') ?: '');
-    }
-
-    /** Made-up values for previews and test prints, so no real person is on a draft. */
-    public static function sample(string $locale): array
-    {
-        $values = array_combine(self::SOURCES, array_map(fn (string $source) => '['.$source.']', self::SOURCES));
-        $values['template.note'] = '';
-        $values['template.title'] = '';
-        $rows = [];
-        for ($i = 1; $i <= 40; $i++) {
-            $rows[] = [
-                'installment_no' => $i, 'due_date' => '01-01-2026', 'principal_due' => '750.00', 'interest_due' => '230.00', 'total_due' => '980.00',
-                'group' => 'G-1', 'member_code' => "M{$i}", 'member_name' => $locale === 'ta' ? 'மாதிரி பெயர்' : 'Sample name', 'loan_no' => "L-{$i}",
-                'expected' => '980.00', 'received' => '', 'signature' => '',
-            ];
-        }
-
-        return ['values' => $values, 'rows' => $rows, 'approvers' => \App\Models\ApprovalLevel::active()->pluck('name')->all(), 'photos' => []];
     }
 }

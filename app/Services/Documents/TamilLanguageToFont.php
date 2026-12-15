@@ -11,7 +11,7 @@ class TamilLanguageToFont extends LanguageToFont
         $lang = strtolower(explode('-', str_replace('_', '-', (string) $llcc))[0]);
 
         if ($lang === 'ta') {
-            return [false, 'notosanstamil'];
+            return [false, config('documents.font_tamil')];
         }
 
         return parent::getLanguageOptions($llcc, $adobeCJK);

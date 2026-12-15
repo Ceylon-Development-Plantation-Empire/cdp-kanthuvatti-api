@@ -2,237 +2,416 @@
 
 namespace App\Http\Controllers\V1;
 
+use App\Exceptions\RuleException;
 use App\Http\Controllers\Controller;
+use App\Http\Requests\CreateDocumentTemplateRequest;
+use App\Http\Requests\PreviewDocumentTemplateRequest;
+use App\Http\Requests\PublishDocumentTemplateRequest;
+use App\Http\Requests\RenameDocumentTemplateRequest;
+use App\Http\Requests\UpdateDocumentTemplateRequest;
+use App\Http\Requests\UploadTemplateAssetRequest;
+use App\Models\CollectionSheet;
 use App\Models\DocumentTemplate;
-use App\Services\Documents\LayoutRenderer;
-use App\Services\Documents\MpdfRenderer;
-use App\Services\Documents\PdfResult;
+use App\Models\Loan;
+use App\Models\Member;
+use App\Services\Documents\Catalog;
+use App\Services\Documents\DocumentPrinter;
+use App\Services\Documents\LayoutSchema;
+use App\Services\Documents\TemplateService;
 use App\Traits\ActivityLogTrait;
-use App\Traits\ApiResponse;
+use App\Traits\FileUploadTrait;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controllers\HasMiddleware;
 use Illuminate\Routing\Controllers\Middleware;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Validator;
-use Illuminate\Validation\Rule;
+use Illuminate\Support\Facades\Storage;
 
-/** Templates are edited as a draft, previewed, then published. A published version never changes. */
 class DocumentTemplateController extends Controller implements HasMiddleware
 {
-    use ActivityLogTrait, ApiResponse;
+    use ActivityLogTrait, FileUploadTrait;
 
     public static function middleware(): array
     {
         return [
-            new Middleware('permission:documents.view', only: ['index']),
-            new Middleware('permission:documents.templates.manage', except: ['index']),
+            new Middleware('permission:Document Template Index', only: ['index', 'show', 'catalog', 'versions', 'asset', 'forms']),
+            new Middleware('permission:Document Print', only: ['printable']),
+            new Middleware('permission:Document Template Create', only: ['store', 'draft']),
+            new Middleware('permission:Document Template Update', only: ['update', 'uploadAsset', 'rename']),
+            new Middleware('permission:Document Template Delete', only: ['destroy', 'destroyForm']),
+            new Middleware('permission:Document Template Publish', only: ['publish', 'archive']),
+            new Middleware('permission:Document Template Preview', only: ['preview']),
         ];
     }
 
-    public function index()
+    public function index(Request $request)
     {
-        return $this->success(DocumentTemplate::orderBy('code')->orderByDesc('version')->get()->makeHidden('layout'), 'Templates retrieved');
+        try {
+            $query = DocumentTemplate::query()->with(['creator:id,name', 'publisher:id,name']);
+            foreach (['code', 'status', 'kind'] as $column) {
+                if ($request->filled($column)) {
+                    $query->where($column, $request->input($column));
+                }
+            }
+            $templates = $query->orderBy('code')->orderByDesc('version')->paginate(min($request->integer('per_page', 15), 100));
+            $templates->getCollection()->each->makeHidden('layout');
+
+            return response()->json(['status' => 'success', 'message' => 'Templates retrieved successfully', 'data' => $templates], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to retrieve templates',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    /** What a designer screen needs to build a layout. */
-    public function schema()
+    public function catalog()
     {
-        return $this->success([
-            'schema' => 1, 'blocks' => LayoutRenderer::BLOCKS, 'sources' => LayoutRenderer::SOURCES, 'table_columns' => LayoutRenderer::ROWS,
-            'latin_fonts' => LayoutRenderer::FONTS, 'tamil_font' => 'notosanstamil', 'rules' => self::layoutRules(),
-        ], 'Layout schema');
+        try {
+            return response()->json(['status' => 'success', 'message' => 'Catalog retrieved successfully', 'data' => Catalog::all()], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to retrieve the catalog',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
+    public function store(CreateDocumentTemplateRequest $request, TemplateService $templates)
+    {
+        try {
+            // The layout is taken whole: validated() would drop the keys it has no rule for, before they can be refused.
+            $template = $templates->create(['layout' => $request->input('layout')] + $request->validated(), $request->user());
+            $this->logActivity('CREATE', 'Document template', "Created template: {$template->code} v{$template->version}");
+
+            return response()->json(['status' => 'success', 'message' => 'Template created successfully', 'data' => $template->refresh()], 201);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to create the template',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
     public function show(string $id)
     {
-        return $this->success(DocumentTemplate::findOrFail($id), 'Template retrieved');
-    }
-
-    /** Text and paper settings. Changing what a page shows publishes a new version. */
-    public function update(Request $request, string $id)
-    {
-        $template = DocumentTemplate::where('status', 'published')->findOrFail($id);
-        $data = $request->validate([
-            'title_en' => ['nullable', 'string', 'max:150'],
-            'title_ta' => ['nullable', 'string', 'max:150'],
-            'note_en' => ['nullable', 'string', 'max:2000'],
-            'note_ta' => ['nullable', 'string', 'max:2000'],
-            'paper' => ['required', 'in:A4,A5'],
-            'orientation' => ['required', 'in:P,L'],
-            'requires_signed_copy' => ['required', 'boolean'],
-            'is_active' => ['required', 'boolean'],
-        ]);
-        $template = DB::transaction(function () use ($template, $data) {
-            $changed = collect(['title_en', 'title_ta', 'note_en', 'note_ta', 'paper', 'orientation'])
-                ->contains(fn (string $key) => array_key_exists($key, $data) && (string) $data[$key] !== (string) $template->{$key});
-            if (! $changed) {
-                $template->forceFill($data)->save();
-
-                return $template;
+        try {
+            $template = DocumentTemplate::find($id);
+            if (! $template) {
+                return response()->json(['status' => 'error', 'message' => 'Template not found'], 404);
             }
-            $next = $this->copy($template);
-            $next->forceFill($data);
-            $layout = $next->layout;
-            $layout['page'] = ['size' => $data['paper'], 'orientation' => $data['orientation']] + $layout['page'];
-            $next->layout = $layout;
 
-            return $this->makeLive($next);
-        });
-        $this->logActivity('UPDATE', 'DocumentTemplate', "Updated print template: {$template->code} v{$template->version}");
-
-        return $this->success($template, 'Template updated');
+            return response()->json(['status' => 'success', 'message' => 'Template retrieved successfully', 'data' => $template->load(['creator:id,name', 'publisher:id,name'])], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to retrieve the template',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    public function draft(string $code)
+    public function update(UpdateDocumentTemplateRequest $request, string $id, TemplateService $templates)
     {
-        $draft = DB::transaction(function () use ($code) {
-            $published = DocumentTemplate::where(['code' => $code, 'status' => 'published'])->orderByDesc('version')->lockForUpdate()->firstOrFail();
+        try {
+            $template = DocumentTemplate::find($id);
+            if (! $template) {
+                return response()->json(['status' => 'error', 'message' => 'Template not found'], 404);
+            }
+            $data = $request->validated();
+            if ($request->has('layout')) {
+                $data['layout'] = $request->input('layout');
+            }
+            $template = $templates->update($template, $data);
+            $this->logActivity('UPDATE', 'Document template', "Updated template: {$template->code} v{$template->version}");
 
-            return DocumentTemplate::where(['code' => $code, 'status' => 'draft'])->first() ?? tap($this->copy($published))->save();
-        });
-        $this->logActivity('DRAFT', 'DocumentTemplate', "Opened draft of {$code} v{$draft->version}");
-
-        return $this->success($draft, 'Draft ready');
+            return response()->json(['status' => 'success', 'message' => 'Template updated successfully', 'data' => $template], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to update the template',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    public function saveDraft(Request $request, string $id)
+    public function destroy(string $id, TemplateService $templates)
     {
-        $draft = $this->findDraft($id);
-        $layout = $this->layout($request);
-        $draft->forceFill(['layout' => $layout, 'paper' => $layout['page']['size'], 'orientation' => $layout['page']['orientation']])->save();
-        $this->logActivity('UPDATE', 'DocumentTemplate', "Saved draft of {$draft->code} v{$draft->version}");
+        try {
+            $template = DocumentTemplate::find($id);
+            if (! $template) {
+                return response()->json(['status' => 'error', 'message' => 'Template not found'], 404);
+            }
+            $templates->delete($template);
+            $this->logActivity('DELETE', 'Document template', "Deleted draft: {$template->code} v{$template->version}");
 
-        return $this->success($draft, 'Draft saved');
+            return response()->json(['status' => 'success', 'message' => 'Draft deleted successfully'], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to delete the template',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    public function logo(Request $request, string $id)
+    public function versions(string $id)
     {
-        $draft = $this->findDraft($id);
-        $request->validate(['logo' => ['required', 'image', 'mimes:png,jpg,jpeg', 'max:1024']]);
-        $layout = $draft->layout;
-        $layout['logo']['path'] = $request->file('logo')->store('template-logos', 'private');
-        $draft->forceFill(['layout' => $layout])->save();
-        $this->logActivity('UPDATE', 'DocumentTemplate', "Uploaded a logo for {$draft->code} v{$draft->version}");
+        try {
+            $template = DocumentTemplate::find($id);
+            if (! $template) {
+                return response()->json(['status' => 'error', 'message' => 'Template not found'], 404);
+            }
 
-        return $this->success($draft, 'Logo saved');
+            return response()->json(['status' => 'success', 'message' => 'Versions retrieved successfully', 'data' => DocumentTemplate::where('code', $template->code)->with(['creator:id,name', 'publisher:id,name'])->orderByDesc('version')->get()->makeHidden('layout')], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to retrieve the versions',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    /** The real PDF of a layout that need not be saved yet. */
-    public function preview(Request $request, LayoutRenderer $renderer)
+    public function draft(Request $request, string $id, TemplateService $templates)
     {
-        $locale = $request->validate(['locale' => ['nullable', 'in:en,ta']])['locale'] ?? 'en';
+        try {
+            $template = DocumentTemplate::find($id);
+            if (! $template) {
+                return response()->json(['status' => 'error', 'message' => 'Template not found'], 404);
+            }
+            $template = $templates->draft($template, $request->user());
+            $this->logActivity('CREATE', 'Document template', "New draft: {$template->code} v{$template->version}");
 
-        return $this->pdf($renderer->pdf($this->layout($request), LayoutRenderer::sample($locale), $locale, 'PREVIEW', now('Asia/Kolkata')->format('d-m-Y H:i')));
+            return response()->json(['status' => 'success', 'message' => 'Draft created successfully', 'data' => $template->refresh()], 201);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to create the draft',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    public function publish(string $id)
+    public function publish(PublishDocumentTemplateRequest $request, string $id, TemplateService $templates)
     {
-        $draft = DB::transaction(fn () => $this->makeLive($this->findDraft($id)));
-        $this->logActivity('PUBLISH', 'DocumentTemplate', "Published {$draft->code} v{$draft->version}");
+        try {
+            // Layer 2 (spec 5F): the route permission is not enough for this action.
+            if (! auth('api')->user()->hasRole('Super Admin')) {
+                return response()->json(['status' => 'error', 'message' => 'Only Super Admin can publish document templates'], 403);
+            }
 
-        return $this->success($draft, 'Template published');
+            $template = DocumentTemplate::find($id);
+            if (! $template) {
+                return response()->json(['status' => 'error', 'message' => 'Template not found'], 404);
+            }
+            $template = $templates->publish($template, $request->validated('change_note'), $request->user());
+            $this->logActivity('PUBLISHED', 'Document template', "Published template: {$template->code} v{$template->version}");
+
+            return response()->json(['status' => 'success', 'message' => 'Template published successfully', 'data' => $template->refresh()], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to publish the template',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    /** Page edges, margins and a ruler, to line up a printer. */
-    public function testPrint(string $id, MpdfRenderer $renderer)
+    public function preview(PreviewDocumentTemplateRequest $request, string $id, DocumentPrinter $printer)
     {
-        $template = DocumentTemplate::findOrFail($id);
+        try {
+            $template = DocumentTemplate::find($id);
+            if (! $template) {
+                return response()->json(['status' => 'error', 'message' => 'Template not found'], 404);
+            }
+            $owner = match (true) {
+                $request->filled('loan_id') => Loan::find($request->validated('loan_id')),
+                $request->filled('member_id') => Member::find($request->validated('member_id')),
+                $request->filled('collection_sheet_id') => CollectionSheet::find($request->validated('collection_sheet_id')),
+                default => null,
+            };
+            // A preview of a real record shows its details, so it needs the right to print them.
+            if ($owner && ! $request->user()->can('Document Print')) {
+                throw new RuleException('Previewing a real record needs the Document Print permission.', null, 403);
+            }
+            $pdf = $printer->preview($template, $owner, $request->validated('locale') ?? 'ta');
 
-        return $this->pdf($renderer->alignmentPage($template->layout['page']));
+            return response($pdf->bytes, 200, [
+                'Content-Type' => 'application/pdf', 'Content-Disposition' => 'inline; filename="preview.pdf"', 'X-Pages' => $pdf->pages,
+            ]);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to preview the template',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    private function pdf(PdfResult $pdf)
+    /** One row for each form, for the Material Configuration list. */
+    public function forms(TemplateService $templates)
     {
-        return response($pdf->bytes, 200, ['Content-Type' => 'application/pdf', 'Content-Disposition' => 'inline; filename="preview.pdf"']);
+        try {
+            return response()->json(['status' => 'success', 'message' => 'Forms retrieved successfully', 'data' => $templates->forms()], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to retrieve the forms',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    private function findDraft(string $id): DocumentTemplate
+    /** The published forms a user may print for a kind of record: what the Print menus offer. */
+    public function printable(Request $request)
     {
-        $template = DocumentTemplate::findOrFail($id);
-        abort_unless($template->status === 'draft', 409, 'A published version cannot be changed. Make a draft.');
+        try {
+            $kind = $request->validate(['kind' => ['required', 'in:'.implode(',', Catalog::KINDS)]])['kind'];
+            $forms = DocumentTemplate::where('status', 'published')->where('kind', $kind)->orderBy('name')->get(['code', 'name', 'requires_signed_copy']);
 
-        return $template;
+            return response()->json(['status' => 'success', 'message' => 'Forms retrieved successfully', 'data' => $forms], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to retrieve the forms',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    private function copy(DocumentTemplate $from): DocumentTemplate
+    public function rename(RenameDocumentTemplateRequest $request, string $id, TemplateService $templates)
     {
-        $copy = $from->replicate();
-        $copy->forceFill([
-            'version' => (int) DocumentTemplate::where('code', $from->code)->max('version') + 1,
-            'status' => 'draft', 'effective_from' => today()->toDateString(),
-        ]);
+        try {
+            $template = DocumentTemplate::find($id);
+            if (! $template) {
+                return response()->json(['status' => 'error', 'message' => 'Template not found'], 404);
+            }
+            $templates->rename($template, $request->validated('name'));
+            $this->logActivity('UPDATE', 'Document template', "Renamed form {$template->code} to {$request->validated('name')}");
 
-        return $copy;
+            return response()->json(['status' => 'success', 'message' => 'Form renamed successfully', 'data' => $template->refresh()], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to rename the form',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    private function makeLive(DocumentTemplate $template): DocumentTemplate
+    public function archive(string $id, TemplateService $templates)
     {
-        DocumentTemplate::where('code', $template->code)->where('status', 'published')->update(['is_active' => false]);
-        $template->forceFill(['status' => 'published', 'is_active' => true, 'effective_from' => today()->toDateString()])->save();
+        try {
+            // Layer 2 (spec 5F): like publishing, taking a form out of use is for Super Admin.
+            if (! auth('api')->user()->hasRole('Super Admin')) {
+                return response()->json(['status' => 'error', 'message' => 'Only Super Admin can archive document templates'], 403);
+            }
+            $template = DocumentTemplate::find($id);
+            if (! $template) {
+                return response()->json(['status' => 'error', 'message' => 'Template not found'], 404);
+            }
+            $templates->archive($template);
+            $this->logActivity('ARCHIVED', 'Document template', "Archived form {$template->code}");
 
-        return $template;
+            return response()->json(['status' => 'success', 'message' => 'Form archived successfully', 'data' => $template->refresh()], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to archive the form',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    /** Only the keys named here survive validation, so nothing else is ever stored or rendered. */
-    private function layout(Request $request): array
+    /** Deletes a form, all its versions, when nothing was ever printed from it. */
+    public function destroyForm(string $code, TemplateService $templates)
     {
-        return Validator::validate($request->only('layout'), self::layoutRules())['layout'];
+        try {
+            // Layer 2 (spec 5F): deleting a whole form is for Super Admin.
+            if (! auth('api')->user()->hasRole('Super Admin')) {
+                return response()->json(['status' => 'error', 'message' => 'Only Super Admin can delete document templates'], 403);
+            }
+            $templates->deleteForm($code);
+            $this->logActivity('DELETE', 'Document template', "Deleted form {$code}");
+
+            return response()->json(['status' => 'success', 'message' => 'Form deleted successfully'], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to delete the form',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    private static function layoutRules(): array
+    public function uploadAsset(UploadTemplateAssetRequest $request)
     {
-        $text = fn (string $key, int $max = 200) => [
-            $key => ['nullable', 'array'], "{$key}.en" => ['nullable', 'string', "max:{$max}"], "{$key}.ta" => ['nullable', 'string', "max:{$max}"],
-        ];
-        $number = fn (float $min, float $max) => ['required', 'numeric', "between:{$min},{$max}"];
-        $source = ['nullable', Rule::in(LayoutRenderer::SOURCES)];
-        $block = 'layout.blocks.*';
+        try {
+            $path = $this->handleFileUpload($request, 'file', null, 'template-assets');
+            $this->logActivity('UPLOAD', 'Document template', 'Uploaded a template image', ['path' => $path]);
 
-        return [
-            'layout.schema' => ['required', 'in:1'],
-            'layout.page.size' => ['required', 'in:A4,A5'],
-            'layout.page.orientation' => ['required', 'in:P,L'],
-            'layout.page.margins.top' => $number(15, 60), 'layout.page.margins.right' => $number(5, 40),
-            'layout.page.margins.bottom' => $number(12, 60), 'layout.page.margins.left' => $number(5, 40),
-            'layout.style.base_font_size' => $number(6, 16), 'layout.style.heading_font_size' => $number(8, 24),
-            'layout.style.table_font_size' => $number(5, 14), 'layout.style.line_height' => $number(1, 2),
-            'layout.style.latin_font' => ['required', Rule::in(LayoutRenderer::FONTS)],
-            'layout.style.section_padding' => $number(0, 6), 'layout.style.border_width' => $number(0, 1),
-            'layout.style.border_style' => ['required', 'in:solid,dashed,dotted,none'],
-            'layout.style.label_width' => $number(10, 60), 'layout.style.photo_width' => $number(15, 60), 'layout.style.photo_height' => $number(15, 70),
-            'layout.logo.path' => ['nullable', 'regex:'.LayoutRenderer::LOGO_PATH],
-            'layout.logo.width' => $number(10, 120), 'layout.logo.align' => ['required', 'in:left,center,right'],
-            'layout.logo.reserved_height' => $number(0, 60),
-            'layout.blocks' => ['required', 'array', 'min:1', 'max:40'],
-            "{$block}.type" => ['required', Rule::in(LayoutRenderer::BLOCKS)],
-            "{$block}.logo" => ['sometimes', 'boolean'],
-            "{$block}.stacked" => ['sometimes', 'boolean'],
-            "{$block}.columns" => ['sometimes', 'integer', 'between:1,4'],
-            "{$block}.photos" => ['sometimes', 'array', 'max:2'], "{$block}.photos.*" => ['in:member,nominee'],
-            "{$block}.boxes" => ['sometimes', 'array', 'max:2'], "{$block}.boxes.*" => ['in:member,nominee'],
-            "{$block}.fields" => ['sometimes', 'array', 'max:60'],
-            "{$block}.fields.*.source" => $source,
-            "{$block}.fields.*.width" => ['sometimes', 'integer', 'between:1,4'],
-            "{$block}.fields.*.visible" => ['sometimes', 'boolean'],
-            "{$block}.fields.*.hide_if_empty" => ['sometimes', 'boolean'],
-            "{$block}.source" => ['sometimes', Rule::in(array_keys(LayoutRenderer::ROWS))],
-            "{$block}.split" => ['sometimes', 'integer', 'between:1,3'],
-            "{$block}.rows_per_column" => ['sometimes', 'integer', 'between:5,80'],
-            "{$block}.max_rows_per_column" => ['sometimes', 'integer', 'between:5,80'],
-            "{$block}.fit_one_page" => ['sometimes', 'boolean'],
-            "{$block}.headers" => ['sometimes', 'array', 'max:10'],
-            "{$block}.headers.*.key" => ['required', Rule::in(array_merge(...array_values(LayoutRenderer::ROWS)))],
-            "{$block}.headers.*.width" => ['sometimes', 'numeric', 'between:5,120'],
-            "{$block}.headers.*.align" => ['sometimes', 'in:left,center,right'],
-            "{$block}.height" => ['sometimes', 'numeric', 'between:5,80'],
-            "{$block}.signers" => ['sometimes', 'array', 'max:6'],
-            "{$block}.signers.*.source" => $source,
-            "{$block}.signers.*.inline" => ['sometimes', 'boolean'],
-            "{$block}.lead" => ['sometimes', 'array', 'max:4'],
-            "{$block}.lead.*.source" => $source,
-            ...$text("{$block}.title"), ...$text("{$block}.subtitle"), ...$text("{$block}.text", 5000),
-            ...$text("{$block}.fields.*.label"), ...$text("{$block}.headers.*.label"),
-            ...$text("{$block}.signers.*.label"), ...$text("{$block}.lead.*.label"),
-        ];
+            return response()->json(['status' => 'success', 'message' => 'Image uploaded successfully', 'data' => ['asset' => basename($path)]], 201);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to upload the image',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
+    public function asset(string $id)
+    {
+        try {
+            $path = "uploads/template-assets/{$id}";
+            if (! preg_match(LayoutSchema::ASSET, $id) || ! Storage::disk('private')->exists($path)) {
+                return response()->json(['status' => 'error', 'message' => 'Image not found'], 404);
+            }
+            $this->logActivity('DOWNLOAD', 'Document template', "Downloaded the template image {$id}");
+
+            return Storage::disk('private')->response($path);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to read the image',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 }
