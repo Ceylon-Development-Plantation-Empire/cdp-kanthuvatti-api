@@ -2,28 +2,22 @@
 
 namespace App\Http\Requests;
 
-use Illuminate\Foundation\Http\FormRequest;
+use App\Models\Setting;
+use Illuminate\Validation\Rule;
 
-class DisburseLoanRequest extends FormRequest
+class DisburseLoanRequest extends KitFormRequest
 {
-    /**
-     * Determine if the user is authorized to make this request.
-     */
-    public function authorize(): bool
-    {
-        return true;
-    }
-
-    /**
-     * Get the validation rules that apply to the request.
-     *
-     * @return array<string, array|string>
-     */
     public function rules(): array
     {
+        $mode = $this->input('payout_mode');
+
         return [
-            'payment_receipt_no' => ['sometimes', 'string'],
-            'overriding_first_due_date' => ['sometimes', 'nullable', 'date'],
+            'payout_mode' => ['required', Rule::in(Setting::get('loan.payout_modes'))],
+            // Money that leaves through a bank has a reference to trace it by.
+            'payout_reference' => [$mode === 'cash' ? 'nullable' : 'required', 'string', 'max:100'],
+            'disbursed_on' => ['nullable', 'date_format:Y-m-d'],
+            'backdate_reason' => ['nullable', 'string', 'max:500'],
+            'idempotency_key' => ['nullable', 'string', 'max:100'],
         ];
     }
 }
