@@ -15,6 +15,7 @@ class Branch extends Model
     protected $fillable = [
         'name',
         'code',
+        'group_id',
         'address_line1',
         'address_line2',
         'city',
@@ -22,7 +23,6 @@ class Branch extends Model
         'zone_id',
         'region_id',
         'province_id',
-        'district_id',
         'phone_primary',
         'phone_secondary',
         'email',
@@ -33,13 +33,11 @@ class Branch extends Model
         'longitude',
         'is_active',
         'is_head_office',
-        'transactions_enabled',
     ];
 
     protected $casts = [
         'is_active' => 'boolean',
         'is_head_office' => 'boolean',
-        'transactions_enabled' => 'boolean',
         'opening_date' => 'date',
         'latitude' => 'decimal:8',
         'longitude' => 'decimal:8',
@@ -70,11 +68,11 @@ class Branch extends Model
     }
 
     /**
-     * Get the district associated with the branch.
+     * Get the group that owns the branch.
      */
-    public function district(): BelongsTo
+    public function group(): BelongsTo
     {
-        return $this->belongsTo(\App\Models\Territory\District::class);
+        return $this->belongsTo(Group::class);
     }
 
     /**

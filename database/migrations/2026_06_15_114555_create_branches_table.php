@@ -13,6 +13,7 @@ return new class extends Migration
     {
         Schema::create('branches', function (Blueprint $table) {
             $table->id();
+            $table->foreignId('group_id')->nullable()->constrained('groups')->nullOnDelete();
             $table->foreignId('province_id')->constrained('provinces')->cascadeOnDelete();
             $table->foreignId('zone_id')->constrained('zonals')->cascadeOnDelete();
             $table->foreignId('region_id')->constrained('regions')->cascadeOnDelete();
@@ -32,7 +33,6 @@ return new class extends Migration
             $table->decimal('longitude', 11, 8)->nullable();
             $table->boolean('is_active')->default(true);
             $table->boolean('is_head_office')->default(false);
-            $table->boolean('transactions_enabled')->default(true);
             $table->timestamps();
         });
     }

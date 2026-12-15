@@ -6,29 +6,23 @@ use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
 {
-    /**
-     * Run the migrations.
-     */
     public function up(): void
     {
         Schema::create('centres', function (Blueprint $table) {
             $table->id();
-            $table->unsignedBigInteger('branch_id');
-            $table->string('code')->unique();
-            $table->string('name');
-            $table->string('village')->nullable();
-            $table->string('default_meeting_day')->nullable();
+            $table->foreignId('branch_id')->constrained()->restrictOnDelete();
+            $table->foreignId('territory_id')->constrained()->restrictOnDelete();
+            $table->string('code', 30)->unique();
+            $table->string('name', 150);
+            $table->unsignedTinyInteger('meeting_day');
             $table->string('meeting_place')->nullable();
-            $table->unsignedBigInteger('field_officer_user_id')->nullable();
+            $table->foreignId('field_officer_id')->nullable()->constrained('employees')->restrictOnDelete();
             $table->date('formed_on');
-            $table->boolean('is_active')->default(true);
+            $table->boolean('is_active')->default(true)->index();
             $table->timestamps();
         });
     }
 
-    /**
-     * Reverse the migrations.
-     */
     public function down(): void
     {
         Schema::dropIfExists('centres');

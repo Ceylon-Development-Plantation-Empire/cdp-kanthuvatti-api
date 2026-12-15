@@ -10,14 +10,12 @@ return new class extends Migration
     {
         Schema::create('settings', function (Blueprint $table) {
             $table->id();
-            $table->string('scope_type', 30); // global|branch|product|group
-            $table->unsignedBigInteger('scope_id')->nullable();
+            $table->foreignId('branch_id')->nullable()->constrained()->restrictOnDelete();
             $table->string('key', 120);
             $table->json('value');
-            $table->foreignId('updated_by')->nullable()->constrained('users')->nullOnDelete();
+            $table->foreignId('updated_by')->nullable()->constrained('users')->restrictOnDelete();
+            $table->unique(['branch_id', 'key']); // MySQL lets NULL repeat: Setting::put() covers the company row
             $table->timestamps();
-
-            $table->unique(['scope_type', 'scope_id', 'key']);
         });
     }
 
