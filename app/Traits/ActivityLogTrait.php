@@ -170,12 +170,6 @@ trait ActivityLogTrait
             'authorization',
             'api_key',
             'secret',
-            'id_number',
-            'temporary_password',
-            'current_password',
-            'aadhaar',
-            'aadhaar_number',
-            'pan',
         ];
 
         array_walk_recursive($payload, function (&$value, $key) use ($sensitiveKeys) {

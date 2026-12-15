@@ -38,22 +38,28 @@ class DatabaseController extends Controller implements HasMiddleware
     }
 
     /**
-     * Export the database and download the SQL dump file (Super Admin only).
-     * A raw dump holds every column, including password hashes and encrypted ID numbers.
+     * Export the database and download the SQL dump file (Protected).
      */
     public function export(): BinaryFileResponse|JsonResponse
     {
-        abort_unless(request()->user()->hasRole('Super Admin'), 403, 'Only a Super Admin can download a full database dump.');
+        try {
+            $filePath = $this->databaseService->export();
+            $filename = basename($filePath);
 
-        $filePath = $this->databaseService->export();
-        $filename = basename($filePath);
-        $this->logActivity('DATABASE_DUMP_DOWNLOADED', 'Database', "Full database dump downloaded: {$filename}", level: 'warning');
+            return response()->download($filePath, $filename, [
+                'Content-Type' => 'application/octet-stream',
+                'Content-Disposition' => 'attachment; filename="'.$filename.'"',
+            ])->deleteFileAfterSend(true);
 
-        return response()->download($filePath, $filename, [
-            'Content-Type' => 'application/octet-stream',
-            'Content-Disposition' => 'attachment; filename="'.$filename.'"',
-        ])->deleteFileAfterSend(true);
+        } catch (\Throwable $th) {
+            $this->logActivity('ERROR', 'Database', 'Database export failure: '.$th->getMessage(), null, 'error');
 
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to export database.',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
     /**
@@ -61,14 +67,24 @@ class DatabaseController extends Controller implements HasMiddleware
      */
     public function exportData(): JsonResponse
     {
-        $tables = $this->dataExportService->getExportableTableList();
+        try {
+            $tables = $this->dataExportService->getExportableTableList();
 
-        return response()->json([
-            'status' => 'success',
-            'message' => 'Exportable tables retrieved successfully.',
-            'data' => $tables,
-        ], 200);
+            return response()->json([
+                'status' => 'success',
+                'message' => 'Exportable tables retrieved successfully.',
+                'data' => $tables,
+            ], 200);
 
+        } catch (\Throwable $th) {
+            $this->logActivity('ERROR', 'DataExport', 'Failed to list exportable tables: '.$th->getMessage(), null, 'error');
+
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to retrieve exportable tables.',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
     /**
@@ -76,62 +92,82 @@ class DatabaseController extends Controller implements HasMiddleware
      */
     public function exportTable(Request $request, string $table): StreamedResponse|JsonResponse
     {
-        $exportData = $this->dataExportService->exportTableToCsv($table, $request->query());
+        try {
+            $exportData = $this->dataExportService->exportTableToCsv($table);
 
-        if (! $exportData) {
-            return response()->json([
-                'status' => 'error',
-                'message' => "Table '{$table}' is not available for export.",
-            ], 404);
-        }
-
-        $this->logActivity('DATA_EXPORT', 'DataExport', "Exported table: {$table} ({$exportData['record_count']} records)", [
-            'table' => $table,
-            'record_count' => $exportData['record_count'],
-        ]);
-
-        $response = new StreamedResponse(function () use ($exportData) {
-            $handle = fopen('php://output', 'w');
-
-            // Add UTF-8 BOM for Microsoft Excel compatibility
-            fprintf($handle, chr(0xEF).chr(0xBB).chr(0xBF));
-
-            // Write headers
-            fputcsv($handle, $exportData['headers']);
-
-            // Write data rows
-            foreach ($exportData['data'] as $row) {
-                fputcsv($handle, \App\Support\Csv::row($row));
+            if (! $exportData) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => "Table '{$table}' is not available for export.",
+                ], 404);
             }
 
-            fclose($handle);
-        });
+            $this->logActivity('DATA_EXPORT', 'DataExport', "Exported table: {$table} ({$exportData['record_count']} records)", [
+                'table' => $table,
+                'record_count' => $exportData['record_count'],
+            ]);
 
-        $response->headers->set('Content-Type', 'text/csv; charset=UTF-8');
-        $response->headers->set('Content-Disposition', 'attachment; filename="'.$exportData['filename'].'"');
+            $response = new StreamedResponse(function () use ($exportData) {
+                $handle = fopen('php://output', 'w');
 
-        return $response;
+                // Add UTF-8 BOM for Microsoft Excel compatibility
+                fprintf($handle, chr(0xEF).chr(0xBB).chr(0xBF));
 
+                // Write headers
+                fputcsv($handle, $exportData['headers']);
+
+                // Write data rows
+                foreach ($exportData['data'] as $row) {
+                    fputcsv($handle, $row);
+                }
+
+                fclose($handle);
+            });
+
+            $response->headers->set('Content-Type', 'text/csv; charset=UTF-8');
+            $response->headers->set('Content-Disposition', 'attachment; filename="'.$exportData['filename'].'"');
+
+            return $response;
+
+        } catch (\Throwable $th) {
+            $this->logActivity('ERROR', 'DataExport', "Export failed for table {$table}: ".$th->getMessage(), null, 'error');
+
+            return response()->json([
+                'status' => 'error',
+                'message' => "Failed to export table '{$table}'.",
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
     /**
      * Export all tables as a single Excel file with real data.
      */
-    public function exportAllTables(Request $request): BinaryFileResponse|StreamedResponse|JsonResponse
+    public function exportAllTables(): BinaryFileResponse|StreamedResponse|JsonResponse
     {
-        $filePath = $this->dataExportService->exportAllToExcel($request->query());
-        $filename = basename($filePath);
+        try {
+            $filePath = $this->dataExportService->exportAllToExcel();
+            $filename = basename($filePath);
 
-        $this->logActivity('DATA_EXPORT_ALL', 'DataExport', "Exported all tables to Excel: {$filename}", [
-            'file' => $filename,
-        ]);
+            $this->logActivity('DATA_EXPORT_ALL', 'DataExport', "Exported all tables to Excel: {$filename}", [
+                'file' => $filename,
+            ]);
 
-        $response = response()->download($filePath, $filename, [
-            'Content-Type' => 'application/vnd.ms-excel',
-            'Content-Disposition' => 'attachment; filename="'.$filename.'"',
-        ])->deleteFileAfterSend(true);
+            $response = response()->download($filePath, $filename, [
+                'Content-Type' => 'application/vnd.ms-excel',
+                'Content-Disposition' => 'attachment; filename="'.$filename.'"',
+            ])->deleteFileAfterSend(true);
 
-        return $response;
+            return $response;
 
+        } catch (\Throwable $th) {
+            $this->logActivity('ERROR', 'DataExport', 'Export all tables failed: '.$th->getMessage(), null, 'error');
+
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to export all tables.',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 }

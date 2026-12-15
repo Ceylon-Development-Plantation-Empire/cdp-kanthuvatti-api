@@ -7,9 +7,9 @@ use App\Models\Country;
 use App\Models\Department;
 use App\Models\Designation;
 use App\Models\Employee;
+use App\Models\Group;
 use App\Models\Province;
 use App\Models\Region;
-use App\Models\Territory\District;
 use App\Models\User;
 use App\Models\Zonal;
 use App\Traits\ActivityLogTrait;
@@ -41,14 +41,6 @@ class BulkImportService
                 ],
                 'fillable' => ['country_id', 'name', 'code', 'is_active'],
             ],
-            'districts' => [
-                'model' => District::class,
-                'unique_key' => 'lgd_code',
-                'dependencies' => [
-                    'province_id' => ['model' => Province::class, 'foreign_key' => 'province_id'],
-                ],
-                'fillable' => ['province_id', 'name_en', 'name_ta', 'lgd_code', 'is_active'],
-            ],
             'zonals' => [
                 'model' => Zonal::class,
                 'unique_key' => 'code',
@@ -65,6 +57,11 @@ class BulkImportService
                 ],
                 'fillable' => ['zonal_id', 'name', 'code', 'is_active'],
             ],
+            'groups' => [
+                'model' => Group::class,
+                'unique_key' => 'code',
+                'fillable' => ['name', 'code', 'description', 'is_active'],
+            ],
             'branches' => [
                 'model' => Branch::class,
                 'unique_key' => 'code',
@@ -72,13 +69,12 @@ class BulkImportService
                     'province_id' => ['model' => Province::class, 'foreign_key' => 'province_id'],
                     'zone_id' => ['model' => Zonal::class, 'foreign_key' => 'zone_id'],
                     'region_id' => ['model' => Region::class, 'foreign_key' => 'region_id'],
-                    'district_id' => ['model' => District::class, 'foreign_key' => 'district_id'],
+                    'group_id' => ['model' => Group::class, 'foreign_key' => 'group_id'],
                 ],
                 'fillable' => [
-                    'name', 'code', 'address_line1', 'address_line2', 'city', 'postal_code',
-                    'zone_id', 'region_id', 'province_id', 'district_id', 'phone_primary', 'phone_secondary',
-                    'email', 'fax', 'opening_date', 'branch_type', 'latitude', 'longitude',
-                    'is_active', 'is_head_office', 'transactions_enabled',
+                    'name', 'code', 'group_id', 'address_line1', 'address_line2', 'city', 'postal_code',
+                    'zone_id', 'region_id', 'province_id', 'phone_primary', 'phone_secondary', 'email',
+                    'fax', 'opening_date', 'branch_type', 'latitude', 'longitude', 'is_active', 'is_head_office',
                 ],
             ],
             'departments' => [
@@ -107,10 +103,11 @@ class BulkImportService
                     'branch_id' => ['model' => Branch::class, 'foreign_key' => 'branch_id'],
                     'department_id' => ['model' => Department::class, 'foreign_key' => 'department_id'],
                     'designation_id' => ['model' => Designation::class, 'foreign_key' => 'designation_id'],
+                    'reporting_manager_id' => ['model' => Employee::class, 'foreign_key' => 'reporting_manager_id'],
                 ],
                 'fillable' => [
                     'f_name', 'l_name', 'full_name', 'name_with_initials', 'employee_code',
-                    'province_id', 'region_id', 'zonal_id', 'branch_id',
+                    'reporting_manager_id', 'province_id', 'region_id', 'zonal_id', 'branch_id',
                     'department_id', 'designation_id', 'employee_type', 'id_type', 'id_number',
                     'date_of_birth', 'email', 'phone', 'address_line_1', 'city', 'state', 'country',
                     'postal_code', 'phone_primary', 'phone_secondary', 'have_whatsapp', 'whatsapp_number',
@@ -125,6 +122,42 @@ class BulkImportService
                 ],
                 'special_fields' => ['password', 'role'],
                 'fillable' => ['name', 'username', 'email', 'user_type', 'employee_id', 'is_active', 'can_login'],
+            ],
+            'territories' => [
+                'model' => \App\Models\Territory::class,
+                'unique_key' => 'code',
+                'dependencies' => [
+                    'parent_id' => ['model' => \App\Models\Territory::class, 'foreign_key' => 'parent_id'],
+                    'province_id' => ['model' => \App\Models\Province::class, 'foreign_key' => 'province_id'],
+                ],
+                'fillable' => ['parent_id', 'province_id', 'level', 'code', 'census_code', 'name_en', 'name_ta', 'is_active'],
+            ],
+            'centres' => [
+                'model' => \App\Models\Centre::class,
+                'unique_key' => 'code',
+                'dependencies' => [
+                    'branch_id' => ['model' => \App\Models\Branch::class, 'foreign_key' => 'branch_id'],
+                    'territory_id' => ['model' => \App\Models\Territory::class, 'foreign_key' => 'territory_id'],
+                    'field_officer_id' => ['model' => \App\Models\Employee::class, 'foreign_key' => 'field_officer_id'],
+                ],
+                'fillable' => ['branch_id', 'territory_id', 'code', 'name', 'meeting_day', 'meeting_place', 'field_officer_id', 'formed_on', 'is_active'],
+            ],
+            'member_groups' => [
+                'model' => \App\Models\MemberGroup::class,
+                'unique_key' => 'code',
+                'dependencies' => [
+                    'centre_id' => ['model' => \App\Models\Centre::class, 'foreign_key' => 'centre_id'],
+                ],
+                'fillable' => ['centre_id', 'code', 'name', 'gender_policy', 'formed_on', 'dissolved_on', 'is_active'],
+            ],
+            'members' => [
+                'model' => \App\Models\Member::class,
+                'unique_key' => 'member_no',
+                'dependencies' => [
+                    'member_group_id' => ['model' => \App\Models\MemberGroup::class, 'foreign_key' => 'member_group_id'],
+                    'territory_id' => ['model' => \App\Models\Territory::class, 'foreign_key' => 'territory_id'],
+                ],
+                'fillable' => (new \App\Models\Member)->getFillable(),
             ],
         ];
     }
@@ -179,6 +212,8 @@ class BulkImportService
 
             $data = array_combine($headers, $rowData);
             $data = $this->cleanData($data);
+
+            // Preprocess specific fields
             $data = $this->preprocessRowData($data);
 
             DB::beginTransaction();
@@ -189,12 +224,9 @@ class BulkImportService
             } catch (\Throwable $e) {
                 DB::rollBack();
                 $results['failed']++;
-                // Only messages written for users go back; database and PHP errors stay in the log.
                 $results['errors'][] = [
                     'row' => $rowNumber,
-                    'error' => $e::class === \Exception::class || $e instanceof \App\Exceptions\BusinessException
-                        ? $e->getMessage()
-                        : 'This row could not be imported.',
+                    'error' => $e->getMessage(),
                 ];
                 $this->logActivity(
                     'BULK_IMPORT_ROW_FAILED',
@@ -240,8 +272,10 @@ class BulkImportService
      */
     protected function preprocessRowData(array $data): array
     {
+        // Date parsing
         $dateFields = [
-            'opening_date', 'date_of_birth', 'start_date', 'end_date', 'joined_at',
+            'opening_date', 'date_of_birth', 'start_date', 'end_date',
+            'joined_at',
         ];
         foreach ($dateFields as $field) {
             if (! empty($data[$field])) {
@@ -249,13 +283,15 @@ class BulkImportService
             }
         }
 
-        $booleanFields = ['is_active', 'can_login', 'is_head_office', 'have_whatsapp', 'transactions_enabled'];
+        // Booleans
+        $booleanFields = ['is_active', 'can_login', 'is_head_office', 'have_whatsapp'];
         foreach ($booleanFields as $field) {
             if (array_key_exists($field, $data)) {
                 $data[$field] = $this->parseBoolean($data[$field]);
             }
         }
 
+        // Phone numbers
         $phoneFields = ['phone_primary', 'phone_secondary', 'phone', 'whatsapp_number', 'fax'];
         foreach ($phoneFields as $field) {
             if (! empty($data[$field])) {
@@ -338,70 +374,43 @@ class BulkImportService
         $modelClass = $config['model'];
         $uniqueKeyField = $config['unique_key'];
 
-        // Ignore empty cells so partial updates do not wipe existing values
-        $data = array_filter($data, fn ($value) => $value !== null);
-
+        // Fallback unique key resolution
         if (! isset($data[$uniqueKeyField]) || $data[$uniqueKeyField] === '') {
             if (isset($data['id']) && $data['id'] !== '') {
                 $uniqueKeyField = 'id';
-            } else {
-                throw new \Exception("Missing unique identifier '{$uniqueKeyField}' (and no 'id' column) in row data.");
             }
         }
 
-        // Validate Foreign Key Dependencies
+        if (! isset($data[$uniqueKeyField])) {
+            throw new \Exception("Missing unique identifier '{$uniqueKeyField}' in row data.");
+        }
+
+        // Validate Foreign Key Dependencies (Database IDs)
         if (isset($config['dependencies'])) {
             foreach ($config['dependencies'] as $foreignKey => $dep) {
-                if (empty($data[$foreignKey])) {
-                    continue;
-                }
-
-                $idVal = (int) $data[$foreignKey];
-                $exists = $dep['model']::where('id', $idVal)->exists();
-                if (! $exists && isset($dep['lookup_key'])) {
-                    $resolved = $dep['model']::where($dep['lookup_key'], trim((string) $data[$foreignKey]))->first();
-                    if ($resolved) {
-                        $data[$foreignKey] = $resolved->id;
-                        $exists = true;
+                if (! empty($data[$foreignKey])) {
+                    $idVal = (int) $data[$foreignKey];
+                    $exists = $dep['model']::where('id', $idVal)->exists();
+                    if (! $exists) {
+                        throw new \Exception("Invalid foreign key reference: {$foreignKey} with ID '{$idVal}' does not exist in database.");
                     }
-                }
-                if (! $exists) {
-                    throw new \Exception("Invalid foreign key reference: {$foreignKey} with ID '{$idVal}' does not exist in database.");
                 }
             }
         }
 
         // Special handling for Users
         if ($modelClass === User::class) {
-            // Same limits as the user screens: no role above your own, admins by Super Admin only.
-            $actor = auth('api')->user();
-            $guard = app(\App\Services\Access\RoleGuard::class);
-            $roleName = $data['role'] ?? null;
-            $guard->assertCanAssignRole($actor, $roleName);
-
-            $user = User::firstOrNew([$uniqueKeyField => $data[$uniqueKeyField]]);
-
-            if ($user->exists) {
-                $guard->assertCanManage($actor, $user);
-            }
-            if (($data['user_type'] ?? $user->user_type ?? 'admin') === 'admin' && ! $actor?->hasRole('Super Admin')) {
-                throw new \App\Exceptions\BusinessException('Only Super Admin can manage admin users', 403);
-            }
-
-            $user->fill(array_intersect_key($data, array_flip($config['fillable'])));
-
-            // Existing passwords stay unless the file gives one. Blank on a new user means random.
             if (! empty($data['password'])) {
-                $user->password = Hash::make($data['password']);
-                $user->must_change_password = true;
-            } elseif (! $user->exists) {
-                $user->password = Hash::make(\Illuminate\Support\Str::password(16));
-                $user->must_change_password = true;
+                $data['password'] = Hash::make($data['password']);
+            } else {
+                $data['password'] = Hash::make($data['username']); // Default fallback
             }
-            $user->save();
+            $roleName = $data['role'] ?? null;
+            unset($data['role']);
+
+            $user = User::updateOrCreate([$uniqueKeyField => $data[$uniqueKeyField]], $data);
 
             if ($roleName) {
-                app(\App\Services\Access\RoleGuard::class)->assertCanAssignRole($actor, $roleName);
                 $user->syncRoles([$roleName]);
             }
 
@@ -414,6 +423,7 @@ class BulkImportService
             $allowedFields[] = $uniqueKeyField;
         }
 
+        // Filter row data
         $filteredData = array_intersect_key($data, array_flip($allowedFields));
 
         try {
@@ -438,7 +448,7 @@ class BulkImportService
         $list = [];
 
         foreach ($configs as $table => $config) {
-            $headers = array_merge(['id'], $config['fillable']);
+            $headers = $config['fillable'];
             if (isset($config['special_fields'])) {
                 $headers = array_merge($headers, $config['special_fields']);
             }
@@ -465,7 +475,7 @@ class BulkImportService
         }
 
         $config = $configs[$table];
-        $headers = array_merge(['id'], $config['fillable']);
+        $headers = $config['fillable'];
         if (isset($config['special_fields'])) {
             $headers = array_merge($headers, $config['special_fields']);
         }
@@ -475,13 +485,10 @@ class BulkImportService
 
         $headers = array_values(array_unique($headers));
 
+        // Realistic sample values
         $sampleData = [
-            'id' => '',
-            'name' => $table === 'countries' ? 'India' : ($table === 'provinces' ? 'Tamil Nadu' : 'Sample Name'),
-            'code' => $table === 'countries' ? 'IN' : ($table === 'provinces' ? 'TN' : 'CODE001'),
-            'name_en' => 'Chennai',
-            'name_ta' => 'சென்னை',
-            'lgd_code' => '603',
+            'name' => 'Sample Name',
+            'code' => 'CODE001',
             'description' => 'Sample description.',
             'is_active' => '1',
             'country_id' => '1',
@@ -489,47 +496,47 @@ class BulkImportService
             'zonal_id' => '1',
             'zone_id' => '1',
             'region_id' => '1',
-            'district_id' => '1',
+            'group_id' => '1',
             'branch_id' => '1',
             'department_id' => '1',
             'designation_id' => '1',
             'head_id' => '1',
+            'reporting_manager_id' => '1',
             'employee_id' => '1',
             'level' => 'senior',
             'order_weight' => '30',
-            'address_line1' => '123 Anna Salai',
-            'address_line2' => 'Floor 2',
-            'address_line_1' => '123 Anna Salai',
-            'city' => 'Chennai',
-            'state' => 'Tamil Nadu',
-            'country' => 'India',
-            'postal_code' => '600002',
-            'phone_primary' => '+919876543210',
-            'phone_secondary' => '+919876543211',
-            'phone' => '+914428151234',
-            'whatsapp_number' => '+919876543210',
+            'address_line1' => '123 Galle Road',
+            'address_line2' => 'Level 4',
+            'address_line_1' => '123 Galle Road',
+            'city' => 'Colombo',
+            'state' => 'Western Province',
+            'country' => 'Sri Lanka',
+            'postal_code' => '00300',
+            'phone_primary' => '+94771234567',
+            'phone_secondary' => '+94777654321',
+            'phone' => '+94112345678',
+            'whatsapp_number' => '+94771234567',
             'have_whatsapp' => '1',
-            'email' => 'sample.user@cdp.in',
-            'fax' => '+914428151235',
+            'email' => 'sample.user@cdp.lk',
+            'fax' => '+94112345679',
             'opening_date' => '2026-01-15',
             'branch_type' => 'main',
-            'latitude' => '13.0827',
-            'longitude' => '80.2707',
+            'latitude' => '6.9271',
+            'longitude' => '79.8612',
             'is_head_office' => '0',
-            'transactions_enabled' => '1',
-            'f_name' => 'Karthik',
-            'l_name' => 'Sundaram',
-            'full_name' => 'Karthik Sundaram',
-            'name_with_initials' => 'K. Sundaram',
+            'f_name' => 'Kasun',
+            'l_name' => 'Perera',
+            'full_name' => 'Kasun Perera',
+            'name_with_initials' => 'K. Perera',
             'employee_code' => 'EMP001',
             'employee_type' => 'permanent',
-            'id_type' => 'aadhaar',
-            'id_number' => '234567890123',
+            'id_type' => 'nic',
+            'id_number' => '199012345678',
             'date_of_birth' => '1990-05-20',
             'start_date' => '2026-01-01',
             'end_date' => '',
             'joined_at' => '2026-01-01 09:00:00',
-            'username' => 'ksundaram',
+            'username' => 'kperera',
             'password' => 'Password@123',
             'user_type' => 'staff',
             'can_login' => '1',
