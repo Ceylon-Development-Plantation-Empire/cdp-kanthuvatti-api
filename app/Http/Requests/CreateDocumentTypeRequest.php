@@ -22,6 +22,11 @@ class CreateDocumentTypeRequest extends FormRequest
             'document_name' => 'required|string|max:255|unique:document_types,document_name',
             'slug' => 'nullable|string|max:255|unique:document_types,slug',
             'description' => 'nullable|string',
+            'allowed_mimes' => 'nullable|array|min:1',
+            'allowed_mimes.*' => 'in:pdf,jpg,jpeg,png|distinct',
+            'max_upload_kb' => 'nullable|integer|between:100,51200',
+            'is_reusable' => 'sometimes|boolean',
+            'applies_to' => 'sometimes|in:member,loan,both',
             'is_required' => 'sometimes|boolean',
             'is_active' => 'sometimes|boolean',
         ];

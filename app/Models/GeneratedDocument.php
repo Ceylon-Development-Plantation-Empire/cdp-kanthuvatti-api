@@ -2,59 +2,31 @@
 
 namespace App\Models;
 
-use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 
 class GeneratedDocument extends Model
 {
-    use \App\Traits\BelongsToBranch;
-    use HasFactory;
-
     protected $fillable = [
-        'document_no',
-        'template_id',
-        'template_version',
-        'documentable_type',
-        'documentable_id',
-        'locale',
-        'data_snapshot',
-        'file_path',
-        'sha256',
-        'pages',
-        'signed_status',
-        'generated_by',
-        'generated_at',
-        'print_count',
+        'document_no', 'document_template_id', 'loan_id', 'group_loan_id', 'member_id', 'collection_sheet_id', 'locale', 'data_snapshot',
+        'file_path', 'sha256', 'pages', 'print_count', 'generated_by', 'signed_status', 'signed_file_path', 'signed_uploaded_by',
+        'signed_uploaded_at', 'signed_reviewed_by', 'signed_reviewed_at', 'signed_remarks',
     ];
 
+    // Paths stay on the server, and the snapshot holds personal details: files are only ever streamed.
+    protected $hidden = ['file_path', 'signed_file_path', 'data_snapshot'];
+
     protected $casts = [
-        'data_snapshot' => 'array',
-        'pages' => 'integer',
+        'data_snapshot' => 'array', 'signed_uploaded_at' => 'datetime', 'signed_reviewed_at' => 'datetime',
+        'pages' => 'integer', 'print_count' => 'integer',
     ];
 
     public function template()
     {
-        return $this->belongsTo(DocumentTemplate::class);
+        return $this->belongsTo(DocumentTemplate::class, 'document_template_id');
     }
 
-    /** The branch that owns the member or loan this document was printed for. */
-    public function branchId(): ?int
+    public function generator()
     {
-        return $this->branch_id;
-    }
-
-    protected function inheritedBranchId(): ?int
-    {
-        return match ($this->documentable_type) {
-            Member::class => Member::withoutGlobalScope('branch_scope')->withTrashed()->find($this->documentable_id)?->branch_id,
-            Centre::class => Centre::withoutGlobalScope('branch_scope')->find($this->documentable_id)?->branch_id,
-            Loan::class => Loan::withoutGlobalScope('branch_scope')->find($this->documentable_id)?->branch_id,
-            default => null,
-        };
-    }
-
-    public function signers()
-    {
-        return $this->hasMany(DocumentSigner::class);
+        return $this->belongsTo(User::class, 'generated_by');
     }
 }

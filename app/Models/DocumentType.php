@@ -14,12 +14,21 @@ class DocumentType extends Model
     protected $fillable = [
         'document_name',
         'slug',
+        'applies_to',
         'description',
+        'allowed_mimes',
+        'max_upload_kb',
+        'is_reusable',
         'is_required',
         'is_active',
     ];
 
+    protected $attributes = ['is_reusable' => false];
+
     protected $casts = [
+        'allowed_mimes' => 'array',
+        'max_upload_kb' => 'integer',
+        'is_reusable' => 'boolean',
         'is_required' => 'boolean',
         'is_active' => 'boolean',
     ];
@@ -37,6 +46,26 @@ class DocumentType extends Model
                 $documentType->slug = Str::slug($documentType->document_name);
             }
         });
+    }
+
+    /** File extensions this type accepts: its own list, else the global setting. */
+    public function allowedExtensions(): array
+    {
+        return ! empty($this->allowed_mimes) ? array_values($this->allowed_mimes) : array_values(Setting::get('documents.allowed_mimes'));
+    }
+
+    /** Size limit in KB: its own, else the global setting. */
+    public function maxUploadKb(): int
+    {
+        return (int) ($this->max_upload_kb ?: Setting::get('documents.max_upload_kb'));
+    }
+
+    /** Whether a stored file (by mime type) is still inside this type's accepted formats. */
+    public function acceptsMime(?string $mime): bool
+    {
+        $map = ['application/pdf' => ['pdf'], 'image/jpeg' => ['jpg', 'jpeg'], 'image/png' => ['png']];
+
+        return (bool) array_intersect($map[$mime] ?? [], $this->allowedExtensions());
     }
 
     /**

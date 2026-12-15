@@ -34,29 +34,41 @@ class DocumentTypeController extends Controller implements HasMiddleware
      */
     public function index(Request $request)
     {
-        $perPage = $request->get('per_page', 15);
-        $query = DocumentType::query();
+        try {
+            $perPage = $request->get('per_page', 15);
+            $query = DocumentType::query();
 
-        // Apply Search Scope if search parameter is present
-        if ($request->has('search') && $request->search != '') {
-            $query->search($request->search);
+            // Apply Search Scope if search parameter is present
+            if ($request->has('search') && $request->search != '') {
+                $query->search($request->search);
+            }
+
+            if ($request->has('is_active')) {
+                $query->where('is_active', $request->boolean('is_active'));
+            }
+
+            if (in_array($request->input('applies_to'), ['member', 'loan', 'both'], true)) {
+                $query->where('applies_to', $request->input('applies_to'));
+            }
+
+            if ($request->has('is_required')) {
+                $query->where('is_required', $request->boolean('is_required'));
+            }
+
+            $documentTypes = $query->orderBy('document_name', 'asc')->paginate($perPage);
+
+            return response()->json([
+                'status' => 'success',
+                'message' => 'Document types retrieved successfully',
+                'data' => $documentTypes,
+            ], 200);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to retrieve document types',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
         }
-
-        if ($request->has('is_active')) {
-            $query->where('is_active', $request->boolean('is_active'));
-        }
-
-        if ($request->has('is_required')) {
-            $query->where('is_required', $request->boolean('is_required'));
-        }
-
-        $documentTypes = $query->orderBy('document_name', 'asc')->paginate($perPage);
-
-        return response()->json([
-            'status' => 'success',
-            'message' => 'Document types retrieved successfully',
-            'data' => $documentTypes,
-        ], 200);
     }
 
     /**
@@ -64,16 +76,24 @@ class DocumentTypeController extends Controller implements HasMiddleware
      */
     public function store(CreateDocumentTypeRequest $request)
     {
-        $data = $request->validated();
-        $documentType = DocumentType::create($data);
+        try {
+            $data = $request->validated();
+            $documentType = DocumentType::create($data);
 
-        $this->logActivity('CREATE', 'Document Type', "Created document type: {$documentType->document_name}", $data);
+            $this->logActivity('CREATE', 'Document Type', "Created document type: {$documentType->document_name}", $data);
 
-        return response()->json([
-            'status' => 'success',
-            'message' => 'Document type created successfully',
-            'data' => $documentType,
-        ], 201);
+            return response()->json([
+                'status' => 'success',
+                'message' => 'Document type created successfully',
+                'data' => $documentType,
+            ], 201);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to create document type',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
     /**
@@ -81,20 +101,28 @@ class DocumentTypeController extends Controller implements HasMiddleware
      */
     public function show(string $id)
     {
-        $documentType = DocumentType::find($id);
+        try {
+            $documentType = DocumentType::find($id);
 
-        if (! $documentType) {
+            if (! $documentType) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Document type not found',
+                ], 404);
+            }
+
+            return response()->json([
+                'status' => 'success',
+                'message' => 'Document type retrieved successfully',
+                'data' => $documentType,
+            ], 200);
+        } catch (\Throwable $th) {
             return response()->json([
                 'status' => 'error',
-                'message' => 'Document type not found',
-            ], 404);
+                'message' => 'Failed to retrieve document type',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
         }
-
-        return response()->json([
-            'status' => 'success',
-            'message' => 'Document type retrieved successfully',
-            'data' => $documentType,
-        ], 200);
     }
 
     /**
@@ -102,25 +130,33 @@ class DocumentTypeController extends Controller implements HasMiddleware
      */
     public function update(UpdateDocumentTypeRequest $request, string $id)
     {
-        $documentType = DocumentType::find($id);
+        try {
+            $documentType = DocumentType::find($id);
 
-        if (! $documentType) {
+            if (! $documentType) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Document type not found',
+                ], 404);
+            }
+
+            $data = $request->validated();
+            $documentType->update($data);
+
+            $this->logActivity('UPDATE', 'Document Type', "Updated document type: {$documentType->document_name}", $data);
+
+            return response()->json([
+                'status' => 'success',
+                'message' => 'Document type updated successfully',
+                'data' => $documentType,
+            ], 200);
+        } catch (\Throwable $th) {
             return response()->json([
                 'status' => 'error',
-                'message' => 'Document type not found',
-            ], 404);
+                'message' => 'Failed to update document type',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
         }
-
-        $data = $request->validated();
-        $documentType->update($data);
-
-        $this->logActivity('UPDATE', 'Document Type', "Updated document type: {$documentType->document_name}", $data);
-
-        return response()->json([
-            'status' => 'success',
-            'message' => 'Document type updated successfully',
-            'data' => $documentType,
-        ], 200);
     }
 
     /**
@@ -128,31 +164,39 @@ class DocumentTypeController extends Controller implements HasMiddleware
      */
     public function destroy(string $id)
     {
-        $documentType = DocumentType::find($id);
+        try {
+            $documentType = DocumentType::find($id);
 
-        if (! $documentType) {
+            if (! $documentType) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Document type not found',
+                ], 404);
+            }
+
+            if (! auth('api')->user()->hasRole('Super Admin')) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Only Super Admin can delete document types',
+                ], 403);
+            }
+
+            $documentName = $documentType->document_name;
+            $documentType->delete();
+
+            $this->logActivity('DELETE', 'Document Type', "Deleted document type: {$documentName}");
+
+            return response()->json([
+                'status' => 'success',
+                'message' => 'Document type deleted successfully',
+            ], 200);
+        } catch (\Throwable $th) {
             return response()->json([
                 'status' => 'error',
-                'message' => 'Document type not found',
-            ], 404);
+                'message' => 'Failed to delete document type',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
         }
-
-        if (! auth('api')->user()->hasRole('Super Admin')) {
-            return response()->json([
-                'status' => 'error',
-                'message' => 'Only Super Admin can delete document types',
-            ], 403);
-        }
-
-        $documentName = $documentType->document_name;
-        $documentType->delete();
-
-        $this->logActivity('DELETE', 'Document Type', "Deleted document type: {$documentName}");
-
-        return response()->json([
-            'status' => 'success',
-            'message' => 'Document type deleted successfully',
-        ], 200);
     }
 
     /**
@@ -160,14 +204,26 @@ class DocumentTypeController extends Controller implements HasMiddleware
      */
     public function getDocumentTypeList()
     {
-        $documentTypes = DocumentType::active()->orderBy('document_name', 'asc')
-            ->get(['id', 'document_name', 'slug', 'is_required']);
+        try {
+            // ?applies_to=member|loan returns the types collected there (a type for "both" is in each).
+            $where = request('applies_to');
+            $documentTypes = DocumentType::active()
+                ->when(in_array($where, ['member', 'loan'], true), fn ($q) => $q->whereIn('applies_to', [$where, 'both']))
+                ->orderBy('document_name', 'asc')
+                ->get(['id', 'document_name', 'slug', 'description', 'applies_to', 'is_required', 'allowed_mimes', 'max_upload_kb', 'is_reusable']);
 
-        return response()->json([
-            'status' => 'success',
-            'message' => 'Document types retrieved successfully',
-            'data' => $documentTypes,
-        ], 200);
+            return response()->json([
+                'status' => 'success',
+                'message' => 'Document types retrieved successfully',
+                'data' => $documentTypes,
+            ], 200);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to retrieve document types',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
     /**
@@ -175,27 +231,35 @@ class DocumentTypeController extends Controller implements HasMiddleware
      */
     public function toggleStatus(string $id)
     {
-        $documentType = DocumentType::find($id);
+        try {
+            $documentType = DocumentType::find($id);
 
-        if (! $documentType) {
+            if (! $documentType) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Document type not found',
+                ], 404);
+            }
+
+            $documentType->is_active = ! $documentType->is_active;
+            $documentType->save();
+
+            $this->logActivity('TOGGLE_STATUS', 'Document Type', "Toggled document type status: {$documentType->document_name} (".($documentType->is_active ? 'Active' : 'Inactive').')');
+
+            return response()->json([
+                'status' => 'success',
+                'message' => 'Document type status updated successfully',
+                'data' => [
+                    'id' => $documentType->id,
+                    'is_active' => $documentType->is_active,
+                ],
+            ], 200);
+        } catch (\Throwable $th) {
             return response()->json([
                 'status' => 'error',
-                'message' => 'Document type not found',
-            ], 404);
+                'message' => 'Failed to toggle document type status',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
         }
-
-        $documentType->is_active = ! $documentType->is_active;
-        $documentType->save();
-
-        $this->logActivity('TOGGLE_STATUS', 'Document Type', "Toggled document type status: {$documentType->document_name} (".($documentType->is_active ? 'Active' : 'Inactive').')');
-
-        return response()->json([
-            'status' => 'success',
-            'message' => 'Document type status updated successfully',
-            'data' => [
-                'id' => $documentType->id,
-                'is_active' => $documentType->is_active,
-            ],
-        ], 200);
     }
 }
