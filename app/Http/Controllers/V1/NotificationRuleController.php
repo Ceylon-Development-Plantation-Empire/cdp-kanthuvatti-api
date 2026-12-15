@@ -3,110 +3,165 @@
 namespace App\Http\Controllers\V1;
 
 use App\Http\Controllers\Controller;
-use App\Mail\EscalationMail;
+use App\Http\Requests\SaveNotificationRuleRequest;
+use App\Models\NotificationDelivery;
 use App\Models\NotificationRule;
-use App\Services\EscalationService;
-use App\Services\Settings\SettingResolver;
 use App\Traits\ActivityLogTrait;
-use App\Traits\ApiResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controllers\HasMiddleware;
 use Illuminate\Routing\Controllers\Middleware;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Mail;
-use Illuminate\Validation\Rule;
-use Illuminate\Validation\ValidationException;
 
 class NotificationRuleController extends Controller implements HasMiddleware
 {
-    use ActivityLogTrait, ApiResponse;
+    use ActivityLogTrait;
 
     public static function middleware(): array
     {
-        return [new Middleware('permission:notifications.configure')];
+        return [
+            new Middleware('permission:Notification Rule Index', only: ['index', 'show', 'deliveries']),
+            new Middleware('permission:Notification Rule Create', only: ['store']),
+            new Middleware('permission:Notification Rule Update', only: ['update']),
+            new Middleware('permission:Notification Rule Delete', only: ['destroy']),
+            new Middleware('permission:Notification Rule Toggle Status', only: ['toggleStatus']),
+        ];
     }
 
-    public function index()
+    public function index(Request $request)
     {
-        return $this->success(NotificationRule::with('recipients')->orderBy('id')->get(), 'Notification rules retrieved');
-    }
+        try {
+            $query = NotificationRule::with('permission:id,name');
+            if ($request->filled('event_key')) {
+                $query->where('event_key', $request->event_key);
+            }
+            $rules = $query->orderBy('event_key')->orderBy('id')->paginate(min($request->integer('per_page', 15), 100));
 
-    public function store(Request $request, SettingResolver $settings)
-    {
-        return $this->save(new NotificationRule, $request, $settings);
-    }
-
-    public function update(Request $request, SettingResolver $settings, string $id)
-    {
-        return $this->save(NotificationRule::findOrFail($id), $request, $settings);
-    }
-
-    public function pending(EscalationService $escalations)
-    {
-        return $this->success($escalations->pending()->map(fn (array $r) => [
-            'rule' => $r['rule']->name, 'event_key' => $r['rule']->event_key, 'record' => $r['key'], 'subject' => $r['subject'],
-            'branch_id' => $r['branch_id'], 'since' => $r['since']->toDateString(),
-        ]), 'Pending escalations retrieved');
+            return response()->json(['status' => 'success', 'message' => 'Notification rules retrieved successfully', 'data' => $rules], 200);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to retrieve notification rules',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
     public function deliveries(Request $request)
     {
-        return $this->success(DB::table('notification_deliveries')
-            ->when($request->filled('status'), fn ($q) => $q->where('status', $request->input('status')))
-            ->orderByDesc('id')->paginate(min($request->integer('per_page', 50), 200)), 'Deliveries retrieved');
-    }
-
-    public function testEmail(Request $request)
-    {
-        $email = $request->validate(['email' => ['required', 'email']])['email'];
         try {
-            Mail::to($email)->send(new EscalationMail('Test email', now()->format('d-m-Y H:i'), ['en', 'ta']));
-        } catch (\Throwable $e) {
-            report($e);
-            abort(502, 'The test email could not be sent. Check the mail settings.');
-        }
-        $this->logActivity('TEST_EMAIL', 'Notification', 'Sent a test email', ['to' => $email]);
+            $query = NotificationDelivery::with('rule:id,event_key,name');
+            foreach (['notification_rule_id', 'status', 'channel'] as $column) {
+                if ($request->filled($column)) {
+                    $query->where($column, $request->input($column));
+                }
+            }
+            $deliveries = $query->orderByDesc('id')->paginate(min($request->integer('per_page', 15), 100));
 
-        return $this->success(message: 'Test email sent');
+            return response()->json(['status' => 'success', 'message' => 'Deliveries retrieved successfully', 'data' => $deliveries], 200);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to retrieve deliveries',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    private function save(NotificationRule $rule, Request $request, SettingResolver $settings)
+    public function store(SaveNotificationRuleRequest $request)
     {
-        $data = $request->validate([
-            'event_key' => ['required', Rule::in(EscalationService::EVENTS)],
-            'name' => ['required', 'string', 'max:150'],
-            'offset_working_days' => ['required', 'integer', 'min:0', 'max:365'],
-            'repeat_working_days' => ['nullable', 'integer', 'min:1', 'max:365'],
-            'is_active' => ['required', 'boolean'],
-            'recipients' => ['required', 'array', 'min:1', 'max:50'],
-            'recipients.*.recipient_type' => ['required', Rule::in(['permission', 'role', 'user', 'reporting_manager_of', 'record_owner', 'email'])],
-            'recipients.*.value' => ['nullable', 'string', 'max:191'],
-        ]);
+        try {
+            $rule = NotificationRule::create($request->validated());
+            $this->logActivity('CREATE', 'NotificationRule', "Created notification rule: {$rule->name}", $request->validated());
 
-        // A value must point at something that exists. Typed addresses come from the saved list.
-        foreach ($data['recipients'] as $i => $r) {
-            $value = $r['value'] ?? null;
-            $ok = match ($r['recipient_type']) {
-                'permission' => $value === null || DB::table('permissions')->where('name', $value)->exists(),
-                'role' => DB::table('roles')->where('name', $value)->exists(),
-                'user' => DB::table('users')->where('id', $value)->exists(),
-                'reporting_manager_of' => $value === null || DB::table('users')->where('id', $value)->exists(),
-                'record_owner' => $value === null,
-                'email' => in_array($value, $settings->get('notifications.emails'), true),
-            };
-            if (! $ok) {
-                throw ValidationException::withMessages(["recipients.{$i}.value" => 'This recipient is not valid.']);
-            }
+            return response()->json(['status' => 'success', 'message' => 'Notification rule created successfully', 'data' => $rule->fresh()], 201);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to create notification rule',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
         }
+    }
 
-        $old = $rule->exists ? $rule->load('recipients')->toArray() : null;
-        DB::transaction(function () use ($rule, $data) {
-            $rule->fill(collect($data)->except('recipients')->all())->save();
-            $rule->recipients()->delete();
-            $rule->recipients()->createMany($data['recipients']);
-        });
-        $this->logActivity($old ? 'UPDATE' : 'CREATE', 'NotificationRule', "Saved notification rule: {$rule->name}", ['old' => $old, 'new' => $data]);
+    public function show(string $id)
+    {
+        try {
+            $rule = NotificationRule::with('permission:id,name')->find($id);
+            if (! $rule) {
+                return response()->json(['status' => 'error', 'message' => 'Notification rule not found'], 404);
+            }
 
-        return $this->success($rule->load('recipients'), 'Notification rule saved', $old ? 200 : 201);
+            return response()->json(['status' => 'success', 'message' => 'Notification rule retrieved successfully', 'data' => $rule], 200);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to retrieve notification rule',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
+    public function update(SaveNotificationRuleRequest $request, string $id)
+    {
+        try {
+            $rule = NotificationRule::find($id);
+            if (! $rule) {
+                return response()->json(['status' => 'error', 'message' => 'Notification rule not found'], 404);
+            }
+            $rule->update($request->validated());
+            $this->logActivity('UPDATE', 'NotificationRule', "Updated notification rule: {$rule->name}", $request->validated());
+
+            return response()->json(['status' => 'success', 'message' => 'Notification rule updated successfully', 'data' => $rule], 200);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to update notification rule',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
+    public function destroy(string $id)
+    {
+        try {
+            // Layer 2 (spec 5F): the route permission is not enough for this action.
+            if (! auth('api')->user()->hasRole('Super Admin')) {
+                return response()->json(['status' => 'error', 'message' => 'Only Super Admin can delete notification rules'], 403);
+            }
+
+            $rule = NotificationRule::find($id);
+            if (! $rule) {
+                return response()->json(['status' => 'error', 'message' => 'Notification rule not found'], 404);
+            }
+            $rule->delete();
+            $this->logActivity('DELETE', 'NotificationRule', "Deleted notification rule: {$rule->name}");
+
+            return response()->json(['status' => 'success', 'message' => 'Notification rule deleted successfully'], 200);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to delete notification rule',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
+    public function toggleStatus(string $id)
+    {
+        try {
+            $rule = NotificationRule::find($id);
+            if (! $rule) {
+                return response()->json(['status' => 'error', 'message' => 'Notification rule not found'], 404);
+            }
+            $rule->update(['is_active' => ! $rule->is_active]);
+            $this->logActivity('UPDATE', 'NotificationRule', "Changed status of notification rule: {$rule->name}", ['is_active' => $rule->is_active]);
+
+            return response()->json(['status' => 'success', 'message' => 'Notification rule status updated successfully', 'data' => $rule], 200);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to change notification rule status',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 }
