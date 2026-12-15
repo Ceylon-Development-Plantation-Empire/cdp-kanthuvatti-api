@@ -2,20 +2,30 @@
 
 namespace App\Models;
 
-use App\Traits\BelongsToBranch;
 use Illuminate\Database\Eloquent\Model;
 
-/** Append-only: a wrong payment is corrected by a reversal row with a negative amount. */
 class LoanPayment extends Model
 {
-    use BelongsToBranch;
+    protected $fillable = [
+        'loan_id', 'receipt_no', 'payment_type', 'amount', 'collected_on', 'payer_member_id', 'collection_sheet_line_id',
+        'reversal_of_id', 'collected_by', 'entered_by', 'reason', 'idempotency_key',
+    ];
 
-    protected $guarded = ['id'];
+    protected $casts = ['amount' => 'decimal:2', 'collected_on' => 'date:Y-m-d'];
 
-    protected $casts = ['amount' => 'float', 'collected_on' => 'date:Y-m-d', 'entered_at' => 'datetime'];
-
-    protected function inheritedBranchId(): ?int
+    /** Money that still counts: not a reversal and not reversed. */
+    public function scopeLive($query)
     {
-        return Loan::withoutGlobalScope('branch_scope')->whereKey($this->loan_id)->value('branch_id');
+        return $query->where('payment_type', '!=', 'reversal')->whereDoesntHave('reversal');
+    }
+
+    public function reversal()
+    {
+        return $this->hasOne(self::class, 'reversal_of_id');
+    }
+
+    public function allocations()
+    {
+        return $this->hasMany(LoanPaymentAllocation::class);
     }
 }

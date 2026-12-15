@@ -6,22 +6,17 @@ use Illuminate\Database\Eloquent\Model;
 
 class CollectionSheetLine extends Model
 {
-    public $timestamps = false;
+    protected $fillable = ['collection_sheet_id', 'loan_installment_id', 'expected_amount'];
 
-    protected $guarded = ['id'];
+    protected $casts = ['expected_amount' => 'decimal:2'];
 
-    public function covers()
+    public function installment()
     {
-        return $this->hasMany(CollectionSheetCover::class);
+        return $this->belongsTo(LoanInstallment::class, 'loan_installment_id');
     }
 
-    public function member()
+    public function payments()
     {
-        return $this->belongsTo(Member::class)->withTrashed()->withoutGlobalScope('branch_scope');
-    }
-
-    public function loan()
-    {
-        return $this->belongsTo(Loan::class);
+        return $this->hasMany(LoanPayment::class)->orderBy('id');
     }
 }

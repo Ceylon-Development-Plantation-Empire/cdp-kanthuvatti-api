@@ -1,0 +1,278 @@
+<?php
+
+namespace App\Services;
+
+use App\Exceptions\RuleException;
+use App\Models\Loan;
+use App\Models\LoanInstallment;
+use App\Models\LoanPayment;
+use App\Models\Member;
+use App\Models\Setting;
+use App\Models\User;
+use Brick\Math\BigDecimal;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * The only place money against instalments is written. Every payment keeps allocation rows saying which
+ * parts it settled, so it can be reversed exactly. Instalment paid columns change only here.
+ */
+class PaymentService
+{
+    private const PARTS = ['principal', 'interest', 'fee'];
+
+    /** A written-off loan still takes money that is recovered. */
+    private const TAKES_MONEY = ['disbursed', 'written_off'];
+
+    public function __construct(private readonly NumberGenerator $numbers) {}
+
+    public static function money(mixed $value): BigDecimal
+    {
+        return BigDecimal::of((string) ($value ?? '0'))->toScale(2);
+    }
+
+    public static function outstanding(LoanInstallment $row, array $parts = self::PARTS): BigDecimal
+    {
+        return array_reduce($parts, fn (BigDecimal $sum, string $part) => $sum
+            ->plus(self::money($row->{"{$part}_due"}))->minus(self::money($row->{"{$part}_paid"})), self::money(0));
+    }
+
+    /** @param  Collection<int, LoanInstallment>  $rows */
+    public static function total(Collection $rows, array $parts = self::PARTS): BigDecimal
+    {
+        return $rows->reduce(fn (BigDecimal $sum, LoanInstallment $row) => $sum->plus(self::outstanding($row, $parts)), self::money(0));
+    }
+
+    /** The day the money of a loan went out. */
+    public function disbursedOn(Loan $loan): ?string
+    {
+        return $loan->events()->where('event', 'disbursed')->first()?->effective_on?->toDateString();
+    }
+
+    /** Money taken outside a collection sheet. */
+    public function direct(Loan $loan, array $data, User $user): LoanPayment
+    {
+        return DB::transaction(function () use ($loan, $data, $user) {
+            $loan = Loan::lockForUpdate()->findOrFail($loan->id);
+            $key = $data['idempotency_key'] ?? null;
+            if ($key && $same = LoanPayment::where('idempotency_key', $key)->first()) {
+                if ($same->loan_id !== $loan->id) {
+                    throw new RuleException('This key was used for another payment.', 'idempotency_key');
+                }
+
+                return $same; // the same request sent twice
+            }
+            $date = Backdate::resolve($data['collected_on'] ?? null, $data['backdate_reason'] ?? null, $user, $loan->branch_id, $this->disbursedOn($loan), 'collected_on');
+            $payer = (int) ($data['payer_member_id'] ?? $loan->member_id);
+            $cover = $payer !== $loan->member_id;
+            if ($cover && ! Member::whereKey($payer)->where('member_group_id', $loan->member_group_id)->exists()) {
+                throw new RuleException('Only a member of the same group can pay for this one.', 'payer_member_id');
+            }
+
+            $payment = $this->record($loan, self::money($data['amount']), [
+                'payment_type' => $cover ? 'group_cover' : 'repayment', 'payer_member_id' => $payer,
+                'collected_on' => $date, 'collected_by' => $user->id, 'entered_by' => $user->id,
+                'reason' => $data['backdate_reason'] ?? null, 'idempotency_key' => $key,
+            ]);
+            $this->closeIfPaid($loan, $user, $date);
+
+            return $payment;
+        });
+    }
+
+    /**
+     * Records money for one loan, oldest instalment first and in the order of collection.allocation_order,
+     * or against one instalment only. The caller holds a lock on the loan.
+     *
+     * @param  array<string, mixed>  $attributes  loan_payments columns other than loan, amount and receipt
+     * @param  bool  $settlement  closing a loan: principal comes before everything else
+     */
+    public function record(Loan $loan, BigDecimal $amount, array $attributes, ?LoanInstallment $only = null, bool $settlement = false): LoanPayment
+    {
+        if (! in_array($loan->status, self::TAKES_MONEY, true)) {
+            throw new RuleException("A {$loan->status} loan takes no payments.");
+        }
+        if ($attributes['collected_on'] < $this->disbursedOn($loan)) {
+            throw new RuleException('Money cannot be collected before the loan was paid out.', 'collected_on');
+        }
+
+        $rows = $loan->installments()->open()->when($only, fn ($q) => $q->whereKey($only->id))->lockForUpdate()->get();
+        $owed = self::total($rows);
+        if ($amount->isLessThanOrEqualTo(0) || $amount->isGreaterThan($owed)) {
+            throw new RuleException("Enter an amount above zero and at most {$owed}, which is what is still owed.", 'amount');
+        }
+        if (! $only && ! $settlement && $loan->status === 'disbursed') {
+            $this->requireWholeInstalments($loan, $rows, $amount);
+        }
+
+        $payment = LoanPayment::create($attributes + [
+            'loan_id' => $loan->id,
+            'amount' => (string) $amount,
+            'receipt_no' => $this->numbers->next('receipt', $loan->branch_id),
+        ]);
+        $this->allocate($payment, $rows, $amount, $settlement, $loan->branch_id);
+
+        return $payment;
+    }
+
+    /** Undoes one payment with a mirror row. The original is never changed or removed. */
+    public function reverse(LoanPayment $payment, string $reason, User $user, ?string $key = null): LoanPayment
+    {
+        return DB::transaction(function () use ($payment, $reason, $user, $key) {
+            $loan = Loan::lockForUpdate()->findOrFail($payment->loan_id);
+            // The same request sent twice returns the reversal the first one made.
+            if ($key && $same = LoanPayment::where('idempotency_key', $key)->first()) {
+                if ($same->reversal_of_id !== $payment->id) {
+                    throw new RuleException('This key was used for another payment.', 'idempotency_key');
+                }
+
+                return $same->load('allocations');
+            }
+            if ($why = $this->cannotReverse($payment, $loan)) {
+                throw new RuleException($why);
+            }
+
+            $reversal = LoanPayment::create([
+                'loan_id' => $loan->id,
+                'receipt_no' => $this->numbers->next('receipt', $loan->branch_id),
+                'payment_type' => 'reversal',
+                'amount' => (string) self::money($payment->amount)->negated(),
+                'collected_on' => Backdate::today(),
+                'payer_member_id' => $payment->payer_member_id,
+                'collection_sheet_line_id' => $payment->collection_sheet_line_id,
+                'reversal_of_id' => $payment->id,
+                'collected_by' => $payment->collected_by,
+                'entered_by' => $user->id,
+                'reason' => $reason,
+                'idempotency_key' => $key,
+            ]);
+
+            foreach ($payment->allocations()->get() as $allocation) {
+                $row = LoanInstallment::lockForUpdate()->findOrFail($allocation->loan_installment_id);
+                $mirror = ['loan_installment_id' => $row->id];
+                foreach (self::PARTS as $part) {
+                    $taken = self::money($allocation->{$part});
+                    $row->{"{$part}_paid"} = (string) self::money($row->{"{$part}_paid"})->minus($taken);
+                    $mirror[$part] = (string) $taken->negated();
+                }
+                $reversal->allocations()->create($mirror);
+                $this->settle($row, Backdate::today());
+            }
+
+            if ($loan->status === 'closed') {
+                $this->reopen($loan, $user, $reason);
+            }
+
+            return $reversal;
+        });
+    }
+
+    /** Why a payment cannot be reversed, or null when it can. The one rule behind the button and the endpoint. */
+    public function cannotReverse(LoanPayment $payment, ?Loan $loan = null): ?string
+    {
+        $loan ??= Loan::find($payment->loan_id);
+        if ($payment->payment_type === 'reversal') {
+            return 'A reversal cannot be reversed.';
+        }
+        if ($payment->reversal()->exists()) {
+            return 'This payment has already been reversed.';
+        }
+        if ($payment->payment_type === 'fee' && in_array($loan->status, ['disbursed', 'closed', 'written_off'], true)) {
+            return 'The fee of a paid out loan stays with it.';
+        }
+
+        return null;
+    }
+
+    /** A fully paid loan closes by itself. A written-off one stays written off. */
+    public function closeIfPaid(Loan $loan, User $user, string $date): void
+    {
+        if ($loan->status === 'disbursed' && ! $loan->installments()->open()->exists()) {
+            $this->move($loan, 'closed', 'closed', $user, 'Fully paid', $date);
+        }
+    }
+
+    /** Paid, partial or due, from the amounts alone. */
+    public function settle(LoanInstallment $row, string $date): void
+    {
+        $paid = array_reduce(self::PARTS, fn (BigDecimal $sum, string $part) => $sum->plus(self::money($row->{"{$part}_paid"})), self::money(0));
+        $row->status = match (true) {
+            self::outstanding($row)->isZero() => 'paid',
+            $paid->isZero() => 'due',
+            default => 'partial',
+        };
+        $row->settled_on = $row->status === 'paid' ? ($row->settled_on ?? $date) : null;
+        $row->save();
+    }
+
+    public function move(Loan $loan, string $event, string $to, User $user, ?string $reason, ?string $date = null, ?string $key = null): void
+    {
+        $from = $loan->status;
+        $loan->status = $to;
+        $loan->save();
+        $loan->events()->create([
+            'event' => $event, 'from_status' => $from, 'to_status' => $to, 'reason' => $reason,
+            'user_id' => $user->id, 'occurred_at' => now(), 'effective_on' => $date, 'idempotency_key' => $key,
+        ]);
+    }
+
+    /** With partial payments off, the money must settle whole instalments, oldest first. */
+    private function requireWholeInstalments(Loan $loan, Collection $rows, BigDecimal $amount): void
+    {
+        if (Setting::get('collection.allow_partial', $loan->branch_id)) {
+            return;
+        }
+        $sum = self::money(0);
+        foreach ($rows as $row) {
+            $sum = $sum->plus(self::outstanding($row));
+            if ($sum->isEqualTo($amount)) {
+                return;
+            }
+            if ($sum->isGreaterThan($amount)) {
+                break;
+            }
+        }
+        $next = self::outstanding($rows->first());
+        throw new RuleException("Part payments are not allowed: pay whole instalments. The next one is {$next}.", 'amount');
+    }
+
+    private function allocate(LoanPayment $payment, Collection $rows, BigDecimal $left, bool $settlement, int $branchId): void
+    {
+        $order = Setting::get('collection.allocation_order', $branchId);
+        $passes = $settlement ? [['principal'], $order] : [$order];
+        $taken = [];
+        foreach ($passes as $parts) {
+            foreach ($rows as $row) {
+                foreach ($parts as $part) {
+                    $owed = self::outstanding($row, [$part]);
+                    $take = $owed->isLessThan($left) ? $owed : $left;
+                    if ($take->isZero()) {
+                        continue;
+                    }
+                    $row->{"{$part}_paid"} = (string) self::money($row->{"{$part}_paid"})->plus($take);
+                    $taken[$row->id][$part] = (string) self::money($taken[$row->id][$part] ?? 0)->plus($take);
+                    $left = $left->minus($take);
+                }
+            }
+        }
+        foreach ($rows as $row) {
+            if (isset($taken[$row->id])) {
+                $payment->allocations()->create(['loan_installment_id' => $row->id] + $taken[$row->id]);
+                $this->settle($row, $payment->collected_on->toDateString());
+            }
+        }
+    }
+
+    /** A reversal brings a closed loan back, with anything that was waived at closing. */
+    private function reopen(Loan $loan, User $user, string $reason): void
+    {
+        $loan->installments()->where('status', 'waived')->get()->each(fn (LoanInstallment $row) => $this->settle($row, Backdate::today()));
+        if (! $loan->installments()->open()->exists()) {
+            return;
+        }
+        if (Loan::where('member_id', $loan->member_id)->whereKeyNot($loan->id)->whereNotNull('open_marker')->exists()) {
+            throw new RuleException('The member has another open loan, so this one cannot be reopened.');
+        }
+        $this->move($loan, 'reversed', 'disbursed', $user, $reason);
+    }
+}

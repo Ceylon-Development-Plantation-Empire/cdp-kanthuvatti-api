@@ -2,143 +2,214 @@
 
 namespace App\Http\Controllers\V1;
 
+use App\Exceptions\RuleException;
 use App\Http\Controllers\Controller;
+use App\Http\Requests\OpenCollectionSheetRequest;
+use App\Http\Requests\ReasonRequest;
+use App\Http\Requests\SubmitCollectionSheetRequest;
+use App\Http\Requests\UpdateCollectionSheetRequest;
 use App\Models\Centre;
 use App\Models\CollectionSheet;
-use App\Models\Loan;
-use App\Models\LoanPayment;
-use App\Services\Collection\CollectionSheetService;
-use App\Services\Collection\PaymentService;
-use App\Support\Localized;
+use App\Services\CollectionSheetService;
 use App\Traits\ActivityLogTrait;
-use App\Traits\ApiResponse;
+use App\Support\Status;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controllers\HasMiddleware;
 use Illuminate\Routing\Controllers\Middleware;
-use Illuminate\Support\Carbon;
 
 class CollectionSheetController extends Controller implements HasMiddleware
 {
-    use ActivityLogTrait, ApiResponse;
-
-    public function __construct(private CollectionSheetService $sheets, private PaymentService $payments) {}
+    use ActivityLogTrait;
 
     public static function middleware(): array
     {
         return [
-            new Middleware('permission:collections.view', only: ['index', 'repayments']),
-            new Middleware('permission:collections.create', only: ['submit']),
-            new Middleware('permission:collections.verify', only: ['verify', 'sendBack']),
-            new Middleware('permission:collections.reverse', only: ['reverse']),
+            new Middleware('permission:Collection Index', only: ['index', 'show']),
+            new Middleware('permission:Collection Create', only: ['store', 'open', 'update']),
+            new Middleware('permission:Collection Submit', only: ['submit']),
+            new Middleware('permission:Collection Verify', only: ['verify']),
+            new Middleware('permission:Collection Send Back', only: ['sendBack']),
         ];
     }
 
-    /** With centre_id and date: that day's sheet. Without: the sheets of your branches. */
     public function index(Request $request)
     {
-        $data = $request->validate([
-            'centre_id' => ['nullable', 'integer', 'required_with:date'],
-            'date' => ['nullable', 'date_format:Y-m-d', 'required_with:centre_id'],
-            'status' => ['nullable', 'in:draft,submitted,verified'],
-        ]);
-
-        if (! isset($data['centre_id'])) {
-            return $this->success(CollectionSheet::when($data['status'] ?? null, fn ($q, $s) => $q->where('status', $s))
-                ->latest('collection_date')->latest('id')->paginate(min($request->integer('per_page', 15), 100)), 'Collection sheets retrieved');
-        }
-
-        $centre = Centre::findOrFail($data['centre_id']);
-        $sheet = CollectionSheet::where('centre_id', $centre->id)->whereDate('collection_date', $data['date'])->first();
-        if (! $sheet || $sheet->status === 'draft') {
-            abort_unless($request->user()->can('collections.create'), 403, 'You do not have permission to perform this action');
-            $isNew = ! $sheet;
-            $sheet = $this->sheets->open($centre, Carbon::parse($data['date']));
-            if ($isNew) {
-                $this->logActivity('CREATE', 'CollectionSheet', "Opened collection sheet: {$sheet->sheet_no}");
+        try {
+            $query = CollectionSheet::query()->with(['centre:id,branch_id,code,name', 'collector:id,name']);
+            foreach (['centre_id', 'status', 'collected_by', 'collection_date'] as $column) {
+                if ($request->filled($column)) {
+                    $query->where($column, $request->input($column));
+                }
             }
+            if ($request->filled('branch_id')) {
+                $query->whereHas('centre', fn ($q) => $q->where('branch_id', $request->branch_id));
+            }
+            $sheets = $query->orderByDesc('collection_date')->orderByDesc('id')->paginate(min($request->integer('per_page', 15), 100));
+
+            return response()->json(['status' => 'success', 'message' => 'Collection sheets retrieved successfully', 'data' => $sheets], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to retrieve collection sheets',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
         }
-
-        return $this->success($this->present($sheet), 'Collection sheet retrieved');
     }
 
-    public function submit(Request $request, string $id)
+    public function open(OpenCollectionSheetRequest $request, string $id, CollectionSheetService $sheets)
     {
-        $money = ['required', 'numeric', 'decimal:0,2', 'min:0', 'max:100000000'];
-        $data = $request->validate([
-            'idempotency_key' => ['required', 'string', 'max:100'],
-            'cash_collected' => $money,
-            'collected_by' => ['nullable', 'integer', 'exists:users,id'],
-            'remarks' => ['nullable', 'string', 'max:500'],
-            'backdate_reason' => ['nullable', 'string', 'max:500'],
-            'lines' => ['present', 'array'],
-            'lines.*.line_id' => ['required', 'integer'],
-            'lines.*.received' => $money,
-            'lines.*.covers' => ['nullable', 'array'],
-            'lines.*.covers.*.member_id' => ['required', 'integer'],
-            'lines.*.covers.*.amount' => ['required', 'numeric', 'decimal:0,2', 'min:0.01'],
-        ]);
-        $sheet = $this->sheets->submit(CollectionSheet::findOrFail($id), $data, $request->user());
-        $this->logActivity('SUBMIT', 'CollectionSheet', "Entered collection sheet: {$sheet->sheet_no}", ['backdate_reason' => $sheet->backdate_reason]);
+        try {
+            $centre = Centre::find($id);
+            if (! $centre) {
+                return response()->json(['status' => 'error', 'message' => 'Centre not found'], 404);
+            }
+            $sheet = $sheets->open($centre, $request->validated('collection_date'), $request->user());
+            $this->logActivity('CREATE', 'CollectionSheet', "Opened collection sheet: {$sheet->sheet_no}", $request->validated());
 
-        return $this->success($this->present($sheet), 'Collection sheet submitted successfully');
-    }
-
-    public function verify(Request $request, string $id)
-    {
-        $sheet = $this->sheets->verify(CollectionSheet::findOrFail($id), $request->user());
-        $this->logActivity('VERIFY', 'CollectionSheet', "Verified collection sheet: {$sheet->sheet_no}");
-
-        return $this->success($this->present($sheet), 'Collection sheet verified successfully');
-    }
-
-    public function sendBack(Request $request, string $id)
-    {
-        $reason = $request->validate(['remarks' => ['required', 'string', 'max:500']])['remarks'];
-        $sheet = $this->sheets->sendBack(CollectionSheet::findOrFail($id), $reason);
-        $this->logActivity('SEND_BACK', 'CollectionSheet', "Sent back collection sheet: {$sheet->sheet_no}", ['remarks' => $reason]);
-
-        return $this->success($this->present($sheet), 'Sent back');
-    }
-
-    public function repayments(string $id)
-    {
-        $loan = Loan::findOrFail($id);
-
-        return $this->success(LoanPayment::where('loan_id', $loan->id)->latest('id')->get(), 'Loan repayments retrieved successfully');
-    }
-
-    public function reverse(Request $request, string $id)
-    {
-        $data = $request->validate(['reason' => ['required', 'string', 'max:500'], 'idempotency_key' => ['required', 'string', 'max:100']]);
-        $payment = LoanPayment::findOrFail($id);
-        $key = "reverse:{$data['idempotency_key']}";
-        if ($first = LoanPayment::where(['idempotency_key' => $key, 'reversal_of_id' => $payment->id])->first()) {
-            return $this->success($first, 'Repayment reversed successfully');
+            return response()->json(['status' => 'success', 'message' => 'Collection sheet opened successfully', 'data' => $sheets->present($sheet)], 201);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to open the collection sheet',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
         }
-        $reversal = $this->payments->reverse($payment, $data['reason'], $request->user()->id, $key);
-        $this->logActivity('REVERSE', 'Payment', "Reversed receipt {$payment->receipt_no} with {$reversal->receipt_no}", ['reason' => $data['reason']]);
-
-        return $this->success($reversal, 'Repayment reversed successfully');
     }
 
-    private function present(CollectionSheet $sheet): array
+    public function store(OpenCollectionSheetRequest $request, CollectionSheetService $sheets)
     {
-        $lines = $sheet->lines()->with(['member', 'covers', 'loan:id,loan_no'])->get();
+        try {
+            $centre = Centre::find($request->validated('centre_id'));
+            if (! $centre) {
+                return response()->json(['status' => 'error', 'message' => 'Centre not found'], 404);
+            }
+            $sheet = $sheets->open($centre, $request->validated('collection_date'), $request->user());
+            $this->logActivity('CREATE', 'CollectionSheet', "Opened collection sheet: {$sheet->sheet_no}", $request->validated());
 
-        return [
-            ...$sheet->only(['id', 'sheet_no', 'centre_id', 'status', 'collected_by', 'entered_by', 'entered_at', 'verified_by', 'verified_at', 'remarks', 'backdate_reason']),
-            'collection_date' => $sheet->collection_date->toDateString(),
-            'expected' => (string) $lines->reduce(fn ($sum, $l) => $sum->plus(PaymentService::money($l->getRawOriginal('expected_amount'))), PaymentService::money(0)),
-            'groups' => $lines->groupBy('group_id')->map(fn ($rows, $groupId) => [
-                'group_id' => $groupId ?: null,
-                'lines' => $rows->map(fn ($l) => [
-                    ...$l->only(['id', 'loan_id', 'member_id', 'installment_no', 'expected_amount', 'received_from_self', 'covered_by_group', 'status']),
-                    'loan_no' => $l->loan?->loan_no,
-                    'member_no' => $l->member?->member_no,
-                    'member_name' => Localized::name($l->member),
-                    'covers' => $l->covers->map->only(['payer_member_id', 'amount']),
-                ])->values(),
-            ])->values(),
-        ];
+            return response()->json(['status' => 'success', 'message' => 'Collection sheet opened successfully', 'data' => $sheets->present($sheet)], 201);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to open the collection sheet',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
+    public function show(string $id, CollectionSheetService $sheets)
+    {
+        try {
+            $sheet = CollectionSheet::find($id);
+            if (! $sheet) {
+                return response()->json(['status' => 'error', 'message' => 'Collection sheet not found'], 404);
+            }
+
+            return response()->json(['status' => 'success', 'message' => 'Collection sheet retrieved successfully', 'data' => $sheets->present($sheet)], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to retrieve the collection sheet',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
+    public function update(UpdateCollectionSheetRequest $request, string $id, CollectionSheetService $sheets)
+    {
+        try {
+            $sheet = CollectionSheet::find($id);
+            if (! $sheet) {
+                return response()->json(['status' => 'error', 'message' => 'Collection sheet not found'], 404);
+            }
+            if ($sheet->status !== Status::DRAFT) {
+                throw new RuleException('Only a draft sheet can be changed.');
+            }
+            $sheet->update($request->validated());
+            $this->logActivity('UPDATE', 'CollectionSheet', "Updated collection sheet: {$sheet->sheet_no}", $request->validated());
+
+            return response()->json(['status' => 'success', 'message' => 'Collection sheet updated successfully', 'data' => $sheets->present($sheet)], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to update the collection sheet',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
+    public function submit(SubmitCollectionSheetRequest $request, string $id, CollectionSheetService $sheets)
+    {
+        try {
+            $sheet = CollectionSheet::find($id);
+            if (! $sheet) {
+                return response()->json(['status' => 'error', 'message' => 'Collection sheet not found'], 404);
+            }
+            $sheet = $sheets->submit($sheet, $request->validated(), $request->user());
+            $this->logActivity('SUBMITTED', 'CollectionSheet', "Collection sheet submitted: {$sheet->sheet_no}", $request->all());
+
+            return response()->json(['status' => 'success', 'message' => 'Collection sheet submitted successfully', 'data' => $sheets->present($sheet)], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to submit the collection sheet',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
+    public function verify(Request $request, string $id, CollectionSheetService $sheets)
+    {
+        try {
+            $sheet = CollectionSheet::find($id);
+            if (! $sheet) {
+                return response()->json(['status' => 'error', 'message' => 'Collection sheet not found'], 404);
+            }
+            $sheet = $sheets->verify($sheet, $request->user());
+            $this->logActivity('VERIFIED', 'CollectionSheet', "Collection sheet verified: {$sheet->sheet_no}", $request->all());
+
+            return response()->json(['status' => 'success', 'message' => 'Collection sheet verified successfully', 'data' => $sheets->present($sheet)], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to verify the collection sheet',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
+    public function sendBack(ReasonRequest $request, string $id, CollectionSheetService $sheets)
+    {
+        try {
+            $sheet = CollectionSheet::find($id);
+            if (! $sheet) {
+                return response()->json(['status' => 'error', 'message' => 'Collection sheet not found'], 404);
+            }
+            $sheet = $sheets->sendBack($sheet, $request->validated('reason'), $request->user());
+            $this->logActivity('SENT_BACK', 'CollectionSheet', "Collection sheet sent back: {$sheet->sheet_no}", $request->all());
+
+            return response()->json(['status' => 'success', 'message' => 'Collection sheet sent back successfully', 'data' => $sheets->present($sheet)], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to send back the collection sheet',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 }
