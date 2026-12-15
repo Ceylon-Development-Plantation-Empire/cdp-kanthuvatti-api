@@ -1,0 +1,34 @@
+<?php
+
+namespace App\Http\Requests;
+
+use App\Services\CustomValues;
+use Illuminate\Validation\Validator;
+
+class CreateGroupLoanRequest extends KitFormRequest
+{
+    public function rules(): array
+    {
+        return [
+            'member_group_id' => ['required', 'integer', 'exists:member_groups,id'],
+            'member_ids' => ['required', 'array', 'min:1', 'max:200'],
+            'member_ids.*' => ['integer', 'distinct', 'exists:members,id'],
+            'repayment_plan_id' => ['required', 'integer', 'exists:repayment_plans,id'],
+            'amount_per_member' => ['required', 'decimal:0,2', 'gt:0', 'max:999999999999'],
+            'loan_date' => ['required', 'date_format:Y-m-d'],
+            'purpose' => ['required', 'string', 'max:500'],
+        ] + CreateLoanRequest::shared();
+    }
+
+    public function withValidator(Validator $validator): void
+    {
+        // The same answers go on every member loan.
+        $validator->after(function (Validator $v) {
+            foreach (app(CustomValues::class)->errors('loan', $this->input('custom_fields'), true) as $field => $messages) {
+                foreach ($messages as $message) {
+                    $v->errors()->add($field, $message);
+                }
+            }
+        });
+    }
+}
