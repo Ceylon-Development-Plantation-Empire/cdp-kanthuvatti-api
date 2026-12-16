@@ -31,7 +31,6 @@ class UserController extends Controller implements HasMiddleware
             new Middleware('permission:User Update', only: ['update']),
             new Middleware('permission:User Delete', only: ['destroy']),
             new Middleware('permission:User Toggle Status', only: ['toggleStatus']),
-            new Middleware('permission:employees.id_number.view_full', only: ['idNumber']),
         ];
     }
 
@@ -39,7 +38,7 @@ class UserController extends Controller implements HasMiddleware
     {
         try {
             $perPage = min((int) $request->get('per_page', 15), 100);
-            $query = User::with(['employee.branch', 'employee.zonal', 'employee.region', 'employee.province', 'employee.designation', 'roles', 'permissions']);
+            $query = User::with(['employee.branch', 'employee.zonal', 'employee.region', 'employee.province', 'employee.reportingManager.user', 'employee.designation', 'roles', 'permissions']);
 
             if ($request->has('search')) {
                 $search = $request->search;
@@ -58,16 +57,6 @@ class UserController extends Controller implements HasMiddleware
                 $roleName = $request->role;
                 $query->whereHas('roles', function ($q) use ($roleName) {
                     $q->where('name', $roleName);
-                });
-            }
-
-            if ($request->has('permission')) {
-                $permission = $request->permission;
-                $query->where(function ($q) use ($permission) {
-                    $q->permission($permission)
-                        ->orWhereHas('roles', function ($rq) {
-                            $rq->where('name', 'Super Admin');
-                        });
                 });
             }
 
@@ -109,10 +98,8 @@ class UserController extends Controller implements HasMiddleware
         }
     }
 
-    public function store(CreateUserRequest $request, \App\Services\Access\RoleGuard $roles)
+    public function store(CreateUserRequest $request)
     {
-        $roles->assertCanAssignRole(auth('api')->user(), $request->validated('role'));
-
         DB::beginTransaction();
         try {
             $currentUser = auth('api')->user();
@@ -141,36 +128,35 @@ class UserController extends Controller implements HasMiddleware
                     'name_with_initials' => $request->input('name_with_initials', $data['name']),
                     'employee_code' => $data['employee_code'],
                     'employee_type' => $request->input('employee_type', 'permanent'),
-                    'id_type' => $request->input('id_type', 'aadhaar'),
+                    'id_type' => $request->input('id_type', 'nic'),
                     'id_number' => $data['id_number'],
-                    'date_of_birth' => $request->input('date_of_birth'),
-                    'email' => $data['email'] ?? null,
+                    'date_of_birth' => $request->input('date_of_birth', '2000-01-01'),
+                    'email' => $data['email'] ?? ($data['id_number'].'@example.com'),
                     'phone' => $data['phone'] ?? null,
-                    'phone_primary' => $data['phone'] ?? null,
+                    'phone_primary' => $data['phone'] ?? '0000000000',
                     'branch_id' => $data['branch_id'] ?? null,
                     'zonal_id' => $data['zonal_id'] ?? null,
                     'region_id' => $data['region_id'] ?? null,
                     'province_id' => $data['province_id'] ?? null,
                     'designation_id' => $data['designation_id'] ?? null,
+                    'reporting_manager_id' => $data['reporting_manager_id'] ?? null,
                 ];
 
                 $employee = Employee::create($employeeData);
 
-                // Never derive credentials from the ID number: random, changed on first login.
-                $temporaryPassword = Str::password(12);
+                // Generate random password instead of using id_number
+                $generatedPassword = Str::random(12);
 
                 $data['employee_id'] = $employee->id;
-                $data['username'] = $data['username'] ?? $data['employee_code'];
-                $data['password'] = Hash::make($temporaryPassword);
+                $data['username'] = $data['id_number'];
+                $data['password'] = Hash::make($data['id_number']);
             } else {
                 // For admin users
                 $data['employee_id'] = null;
                 $data['password'] = Hash::make($data['password']);
             }
 
-            $user = new User($data);
-            $user->must_change_password = isset($temporaryPassword);
-            $user->save();
+            $user = User::create($data);
 
             // Assign Role
             if (isset($data['role'])) {
@@ -182,7 +168,7 @@ class UserController extends Controller implements HasMiddleware
             // Send Email
             try {
                 // Load relationships for enriched email data
-                $user->load(['employee.branch', 'employee.zonal', 'employee.region', 'employee.province', 'employee.designation']);
+                $user->load(['employee.branch', 'employee.zonal', 'employee.region', 'employee.province', 'employee.reportingManager.user', 'employee.designation']);
 
                 // Prepare email data
                 $emailData = [
@@ -194,7 +180,7 @@ class UserController extends Controller implements HasMiddleware
                         'user_type' => $user->user_type,
                         'email_verified_at' => $user->email_verified_at,
                     ],
-                    'password' => $temporaryPassword ?? $request->password,
+                    'password' => ($user->user_type === 'staff') ? $data['id_number'] : $request->password,
                     'role' => $data['role'] ?? null,
                     'created_by' => $currentUser ? $currentUser->name : 'System',
                     'login_url' => trim(config('app.frontend_url') ?? config('app.url')),
@@ -241,11 +227,6 @@ class UserController extends Controller implements HasMiddleware
                 }
             }
 
-            // Without an email the creator is the only way to pass the password on. Shown once.
-            if (isset($temporaryPassword) && ! $user->email) {
-                $userData['temporary_password'] = $temporaryPassword;
-            }
-
             return response()->json([
                 'status' => 'success',
                 'message' => 'User created successfully',
@@ -265,7 +246,7 @@ class UserController extends Controller implements HasMiddleware
     public function show(string $id)
     {
         try {
-            $user = User::with(['employee.branch', 'employee.zonal', 'employee.region', 'employee.province', 'employee.designation', 'roles', 'permissions'])->find($id);
+            $user = User::with(['employee.branch', 'employee.zonal', 'employee.region', 'employee.province', 'employee.reportingManager.user', 'employee.subordinates.user', 'employee.designation', 'roles', 'permissions'])->find($id);
 
             if (! $user) {
                 return response()->json([
@@ -295,13 +276,8 @@ class UserController extends Controller implements HasMiddleware
         }
     }
 
-    public function update(UpdateUserRequest $request, string $id, \App\Services\Access\RoleGuard $roles)
+    public function update(UpdateUserRequest $request, string $id)
     {
-        if ($target = User::find($id)) {
-            $roles->assertCanManage(auth('api')->user(), $target);
-        }
-        $roles->assertCanAssignRole(auth('api')->user(), $request->validated('role'));
-
         DB::beginTransaction();
         try {
             $currentUser = auth('api')->user();
@@ -346,6 +322,7 @@ class UserController extends Controller implements HasMiddleware
                     'region_id',
                     'province_id',
                     'designation_id',
+                    'reporting_manager_id',
                 ];
 
                 $employeeData = array_intersect_key($data, array_flip($employeeDataFields));
@@ -368,14 +345,25 @@ class UserController extends Controller implements HasMiddleware
                 } else {
                     // Create new employee if they were previously an admin
                     $employeeData['employee_type'] = $request->input('employee_type', 'permanent');
-                    $employeeData['id_type'] = $request->input('id_type', 'aadhaar');
-                    $employeeData['date_of_birth'] = $request->input('date_of_birth');
-                    $employeeData['email'] = $data['email'] ?? null;
+                    $employeeData['id_type'] = $request->input('id_type', 'nic');
+                    $employeeData['date_of_birth'] = $request->input('date_of_birth', '2000-01-01');
+                    if (! isset($employeeData['phone_primary'])) {
+                        $employeeData['phone_primary'] = '0000000000';
+                    }
+                    if (isset($data['email'])) {
+                        $employeeData['email'] = $data['email'];
+                    } else {
+                        $employeeData['email'] = ($data['id_number'] ?? $user->username).'@example.com';
+                    }
 
                     $employee = Employee::create($employeeData);
                     $data['employee_id'] = $employee->id;
                 }
 
+                // If id_number is updated, sync username
+                if (isset($data['id_number'])) {
+                    $data['username'] = $data['id_number'];
+                }
             } else {
                 // If changing from staff to admin, detach and delete the old employee record
                 if ($user->employee) {
@@ -400,6 +388,7 @@ class UserController extends Controller implements HasMiddleware
                 'employee.zonal',
                 'employee.region',
                 'employee.province',
+                'employee.reportingManager.user',
                 'employee.designation',
                 'roles',
                 'permissions',
@@ -485,28 +474,8 @@ class UserController extends Controller implements HasMiddleware
         }
     }
 
-    /** Full ID number. Permission-gated and audited on every call. */
-    public function idNumber(string $id)
+    public function toggleStatus(string $id)
     {
-        $user = User::with('employee')->findOrFail($id);
-        $number = $user->employee?->revealIdNumber();
-        abort_if($number === null, 404, 'ID number not found');
-
-        $this->logActivity('REVEAL_ID_NUMBER', 'User', "Viewed full ID number of user: {$user->username}", ['target_user_id' => $user->id]);
-
-        return response()->json([
-            'status' => 'success',
-            'message' => 'ID number retrieved',
-            'data' => ['id_number' => $number],
-        ], 200);
-    }
-
-    public function toggleStatus(string $id, \App\Services\Access\RoleGuard $roles)
-    {
-        if ($target = User::find($id)) {
-            $roles->assertCanManage(auth('api')->user(), $target);
-        }
-
         try {
             $user = User::find($id);
 

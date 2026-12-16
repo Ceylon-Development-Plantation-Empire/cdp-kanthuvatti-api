@@ -3,138 +3,256 @@
 namespace App\Http\Controllers\V1;
 
 use App\Http\Controllers\Controller;
-use App\Models\Centre;
+use App\Http\Requests\CreateGroupRequest;
+use App\Http\Requests\UpdateGroupRequest;
 use App\Models\Group;
-use App\Services\Access\BranchScope;
 use App\Traits\ActivityLogTrait;
-use App\Traits\ApiResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controllers\HasMiddleware;
 use Illuminate\Routing\Controllers\Middleware;
-use Illuminate\Validation\Rule;
 
 class GroupController extends Controller implements HasMiddleware
 {
-    use ActivityLogTrait, ApiResponse;
+    use ActivityLogTrait;
 
-    public function __construct(private BranchScope $scope) {}
-
+    /**
+     * Define the middleware for this controller.
+     */
     public static function middleware(): array
     {
         return [
-            new Middleware('permission:groups.view', only: ['index', 'show', 'repaymentSettingHistory', 'leadership', 'leadershipAsOf', 'attendance']),
-            new Middleware('permission:groups.create', only: ['store']),
-            new Middleware('permission:groups.edit', only: ['update', 'updateRepaymentSettings']),
-            new Middleware('permission:groups.delete', only: ['destroy']),
-            new Middleware('permission:groups.members.manage', only: ['addMember', 'exitMember']),
+            new Middleware('permission:Group Index', ['only' => ['index', 'show']]),
+            new Middleware('permission:Group Create', ['only' => ['store']]),
+            new Middleware('permission:Group Update', ['only' => ['update']]),
+            new Middleware('permission:Group Delete', ['only' => ['destroy']]),
+            new Middleware('permission:Group Toggle Status', ['only' => ['toggleStatus']]),
         ];
     }
 
+    /**
+     * Display a listing of groups.
+     */
     public function index(Request $request)
     {
-        $search = $request->string('search')->trim()->value();
+        try {
+            $perPage = min((int) $request->get('per_page', 15), 100);
+            $query = Group::query();
 
-        return $this->success(Group::with(['branch:id,name', 'centre:id,name'])->withCount('members')
-            ->whereIn('branch_id', $this->scope->ids())
-            ->when($search !== '', fn ($q) => $q->where(fn ($w) => $w->where('name', 'like', "%{$search}%")->orWhere('code', 'like', "%{$search}%")))
-            ->orderBy('code')
-            ->paginate(min($request->integer('per_page', 15), 100)), 'Groups retrieved');
+            // Apply Search Scope if search parameter is present
+            if ($request->has('search') && $request->search != '') {
+                $query->search($request->search);
+            }
+
+            if ($request->has('is_active')) {
+                $query->where('is_active', $request->boolean('is_active'));
+            }
+
+            $groups = $query->orderBy('name', 'asc')->paginate($perPage);
+
+            return response()->json([
+                'status' => 'success',
+                'message' => 'Groups retrieved successfully',
+                'data' => $groups,
+            ], 200);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to retrieve groups',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
+    /**
+     * Store a newly created group in storage.
+     */
+    public function store(CreateGroupRequest $request)
+    {
+        try {
+            $data = $request->validated();
+            $group = Group::create($data);
+
+            $this->logActivity('CREATE', 'Group', "Created group: {$group->name}", $data);
+
+            return response()->json([
+                'status' => 'success',
+                'message' => 'Group created successfully',
+                'data' => $group,
+            ], 201);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to create group',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
+    /**
+     * Display the specified group.
+     */
     public function show(string $id)
     {
-        return $this->success($this->find($id), 'Group retrieved');
+        try {
+            $group = Group::find($id);
+
+            if (! $group) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Group not found',
+                ], 404);
+            }
+
+            return response()->json([
+                'status' => 'success',
+                'message' => 'Group retrieved successfully',
+                'data' => $group,
+            ], 200);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to retrieve group',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    public function store(Request $request)
+    /**
+     * Update the specified group in storage.
+     */
+    public function update(UpdateGroupRequest $request, string $id)
     {
-        $group = new Group;
-        $this->fill($group, $this->validated($request));
-        $this->logActivity('CREATE', 'Group', "Created group: {$group->code}");
+        try {
+            $group = Group::find($id);
 
-        return $this->created($group, 'Group created');
+            if (! $group) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Group not found',
+                ], 404);
+            }
+
+            $data = $request->validated();
+            $group->update($data);
+
+            $this->logActivity('UPDATE', 'Group', "Updated group: {$group->name}", $data);
+
+            return response()->json([
+                'status' => 'success',
+                'message' => 'Group updated successfully',
+                'data' => $group,
+            ], 200);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to update group',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    public function update(Request $request, string $id)
-    {
-        $group = $this->find($id);
-        $data = $this->validated($request, $group);
-        abort_if((int) $data['centre_id'] !== (int) $group->centre_id && $group->members()->exists(), 409, 'A group with members cannot move to another centre.');
-        $this->fill($group, $data);
-        $this->logActivity('UPDATE', 'Group', "Updated group: {$group->code}");
-
-        return $this->success($group, 'Group updated');
-    }
-
+    /**
+     * Remove the specified group from storage.
+     */
     public function destroy(string $id)
     {
-        $group = $this->find($id);
-        abort_if($group->members()->withTrashed()->exists(), 409, 'This group has member records.');
-        $group->delete();
-        $this->logActivity('DELETE', 'Group', "Deleted group: {$group->code}");
+        try {
+            $group = Group::find($id);
 
-        return $this->success(message: 'Group deleted');
+            if (! $group) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Group not found',
+                ], 404);
+            }
+
+            $groupName = $group->name;
+
+            if (! auth('api')->user()->hasRole('Super Admin')) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Only Super Admin can delete groups',
+                ], 403);
+            }
+
+            $group->delete();
+
+            $this->logActivity('DELETE', 'Group', "Deleted group: {$groupName}");
+
+            return response()->json([
+                'status' => 'success',
+                'message' => 'Group deleted successfully',
+            ], 200);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to delete group',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    public function updateRepaymentSettings(string $id)
+    /**
+     * Get a list of all active groups (lightweight list).
+     */
+    public function getActiveList()
     {
-        return $this->error('Repayment settings are not built yet.', 501);
+        try {
+            $groups = Group::active()->orderBy('name', 'asc')->get(['id', 'name', 'code']);
+
+            if ($groups->isEmpty()) {
+                return response()->json([
+                    'status' => 'success',
+                    'message' => 'No active groups found',
+                    'data' => [],
+                ], 200);
+            }
+
+            return response()->json([
+                'status' => 'success',
+                'message' => 'Active groups retrieved successfully',
+                'data' => $groups,
+            ], 200);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to retrieve active groups',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    public function repaymentSettingHistory(string $id)
+    public function toggleStatus(string $id)
     {
-        return $this->error('Repayment settings are not built yet.', 501);
-    }
+        try {
+            $group = Group::find($id);
 
-    public function addMember(string $id)
-    {
-        return $this->error('Add members through member registration.', 501);
-    }
+            if (! $group) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => 'Group not found',
+                ], 404);
+            }
 
-    public function exitMember(string $id, string $memberId)
-    {
-        return $this->error('Member exit is not built yet.', 501);
-    }
+            $group->is_active = ! $group->is_active;
+            $group->save();
 
-    public function leadership(string $id)
-    {
-        return $this->error('Leadership terms are not built yet.', 501);
-    }
+            $this->logActivity('TOGGLE_STATUS', 'Group', "Toggled group status: {$group->name} (".($group->is_active ? 'Active' : 'Inactive').')');
 
-    public function leadershipAsOf(string $id)
-    {
-        return $this->error('Leadership terms are not built yet.', 501);
-    }
-
-    public function attendance(string $id)
-    {
-        return $this->error('Meeting attendance is not built yet.', 501);
-    }
-
-    private function fill(Group $group, array $data): void
-    {
-        $centre = Centre::findOrFail($data['centre_id']);
-        $this->scope->ensure((int) $centre->branch_id);
-        $group->forceFill([...$data, 'branch_id' => $centre->branch_id])->save();
-    }
-
-    private function validated(Request $request, ?Group $group = null): array
-    {
-        return $request->validate([
-            'centre_id' => ['required', 'integer', 'exists:centres,id'],
-            'code' => ['required', 'string', 'max:30', Rule::unique('groups', 'code')->ignore($group?->id)],
-            'name' => ['nullable', 'string', 'max:120'],
-            'gender_policy' => ['required', Rule::in(['female_only', 'male_only', 'mixed'])],
-            'formed_on' => ['required', 'date', 'before_or_equal:today'],
-            'status' => ['required', Rule::in(['forming', 'active', 'dissolved'])],
-        ]);
-    }
-
-    private function find(string $id): Group
-    {
-        $group = Group::findOrFail($id);
-        $this->scope->ensure((int) $group->branch_id);
-
-        return $group;
+            return response()->json([
+                'status' => 'success',
+                'message' => 'Group status updated successfully',
+                'data' => [
+                    'id' => $group->id,
+                    'is_active' => $group->is_active,
+                ],
+            ], 200);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to toggle group status',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 }

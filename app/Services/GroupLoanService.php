@@ -2,84 +2,93 @@
 
 namespace App\Services;
 
-use App\Exceptions\BusinessException;
-use App\Models\Group;
+use App\Exceptions\RuleException;
 use App\Models\GroupLoan;
-use App\Models\LoanConfigGroup;
-use App\Models\Member;
-use App\Models\RepaymentPlan;
-use App\Support\Localized;
-use Brick\Math\BigDecimal;
-use Brick\Math\RoundingMode;
-use Carbon\Carbon;
+use App\Models\Loan;
+use App\Models\MemberGroup;
+use App\Models\Setting;
+use App\Models\User;
 use Illuminate\Support\Facades\DB;
 
-/** Every member of a group loan borrows the same amount on the same terms, as a loan of their own. */
+/** One header and a loan per member. They are saved together and move together. */
 class GroupLoanService
 {
-    public function __construct(private LoanService $loans, private LoanCalculator $calculator) {}
+    public function __construct(
+        private readonly LoanService $loans,
+        private readonly LoanCycle $cycle,
+        private readonly NumberGenerator $numbers,
+    ) {}
 
-    /** @return array<string, mixed> */
-    public function preview(Group $group, array $data): array
+    public function create(array $data, User $user): GroupLoan
     {
-        [$config, $plan, $members, $each] = $this->prepare($group, $data);
-        $calculation = $this->calculator->calculate($config, $plan, $each, Carbon::parse($data['loan_date']));
-        $total = fn (string $key) => (string) BigDecimal::of($calculation[$key])->multipliedBy($members->count());
+        $group = $this->group($data);
 
-        return [
-            'group_name' => $group->name ?: $group->code,
-            'amount_per_member' => $each,
-            'members' => $members->map(fn (Member $m) => ['id' => $m->id, 'member_no' => $m->member_no, 'name' => Localized::name($m)])->values(),
-            // Identical terms give identical figures, so one calculation stands for each member.
-            'calculation' => $calculation,
-            'totals' => [
-                'members' => $members->count(),
-                'principal' => $total('principal'), 'interest' => $total('total_interest'),
-                'documentation_fee' => $total('documentation_fee'), 'payable' => $total('final_payable'),
-            ],
-        ];
-    }
-
-    public function create(Group $group, array $data, int $userId): GroupLoan
-    {
-        return DB::transaction(function () use ($group, $data, $userId) {
-            [$config, $plan, $members, $each] = $this->prepare($group, $data);
+        return DB::transaction(function () use ($data, $user, $group) {
+            $branchId = $group->centre->branch_id;
+            ['plan' => $plan, 'snapshot' => $terms] = $this->loans->terms(
+                ['principal' => $data['amount_per_member']] + $data, $user, 'group', $branchId,
+            );
             $groupLoan = GroupLoan::create([
-                'group_id' => $group->id, 'branch_id' => $group->branch_id, 'loan_config_group_id' => $config->id,
-                'repayment_plan_id' => $plan->id, 'amount_per_member' => $each, 'loan_date' => $data['loan_date'],
-                'purpose' => $data['purpose'], 'created_by' => $userId,
+                'group_loan_no' => $this->numbers->next('group_loan', $branchId),
+                'member_group_id' => $group->id,
+                'branch_id' => $branchId,
+                'repayment_plan_id' => $plan->id,
+                'amount_per_member' => $terms['principal'],
+                'interest_rate' => $terms['interest_rate'],
+                'fee_rate' => $terms['fee_rate'],
+                'loan_date' => $data['loan_date'],
+                'purpose' => $data['purpose'],
+                'place' => $data['place'] ?? null,
+                'created_by' => $user->id,
             ]);
-            foreach ($members as $member) {
-                $this->loans->save($member, [
-                    'config_group_id' => $config->id, 'plan_id' => $plan->id, 'principal' => $each,
-                    'loan_date' => $data['loan_date'], 'purpose' => $data['purpose'],
-                ], $userId, groupLoanId: $groupLoan->id);
+            foreach ($data['member_ids'] as $memberId) {
+                $this->loans->create(['member_id' => $memberId, 'principal' => $data['amount_per_member']] + $data, $user, $groupLoan->id);
             }
 
             return $groupLoan;
         });
     }
 
-    private function prepare(Group $group, array $data): array
+    /** The members named must be this group's, and as many as the settings ask. */
+    public function group(array $data): MemberGroup
     {
-        $config = LoanConfigGroup::findOrFail($data['config_group_id']);
-        if ($config->loan_type !== 'group') {
-            throw new BusinessException('Choose a loan scheme made for group loans.', 422);
+        $group = MemberGroup::with('centre')->findOrFail($data['member_group_id']);
+        $ids = $data['member_ids'];
+        if ($group->members()->whereKey($ids)->count() !== count($ids)) {
+            throw new RuleException('Every member must belong to this group.', 'member_ids');
         }
-        $members = Member::with('group.centre')->where('group_id', $group->id)->where('status', 'ACTIVE')->orderBy('member_no')->get();
-        if ($members->isEmpty()) {
-            throw new BusinessException('This group has no active members.', 422);
+        $min = (int) Setting::get('group.min_members', $group->centre->branch_id);
+        $max = (int) Setting::get('group.max_members', $group->centre->branch_id);
+        if (count($ids) < $min || count($ids) > $max) {
+            throw new RuleException("A group loan needs {$min} to {$max} members.", 'member_ids');
         }
 
-        $each = BigDecimal::of((string) $data['amount']);
-        if ($data['allocation'] === 'total') {
-            $total = $each;
-            $each = $total->dividedBy($members->count(), 2, RoundingMode::DOWN);
-            if (! $each->multipliedBy($members->count())->isEqualTo($total)) {
-                throw new BusinessException(__(':total cannot be divided equally among :count members.', ['total' => (string) $total, 'count' => $members->count()]), 422);
+        return $group;
+    }
+
+    /** Runs one step on every member loan in one transaction: all of them, or none. */
+    public function each(GroupLoan $groupLoan, User $actor, \Closure $step): void
+    {
+        $this->cycle->notifications = false;
+        $last = DB::transaction(function () use ($groupLoan, $step) {
+            $last = null;
+            foreach (Loan::where('group_loan_id', $groupLoan->id)->lockForUpdate()->orderBy('id')->get() as $loan) {
+                $last = $step($loan);
             }
-        }
 
-        return [$config, RepaymentPlan::findOrFail($data['plan_id']), $members, (string) $each->toScale(2)];
+            return $last;
+        });
+        $this->cycle->notifications = true;
+        if (! $last) {
+            throw new RuleException('This group loan has no member loans.');
+        }
+        $this->notify($last, $actor);
+    }
+
+    /** One notice for the whole group loan, not one for each member. */
+    private function notify(Loan $loan, User $actor): void
+    {
+        $event = $loan->events()->reorder('id', 'desc')->first();
+        $this->cycle->notify($loan, $actor, 'Group loan '.str_replace('_', ' ', $event->event));
     }
 }

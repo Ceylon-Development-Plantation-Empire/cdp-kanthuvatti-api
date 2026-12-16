@@ -37,13 +37,14 @@ class UpdateUserRequest extends FormRequest
 
             // Staff specific validation (embedded employee details)
             'employee_code' => 'sometimes|string|unique:employees,employee_code,'.$employeeId,
-            'id_number' => ['sometimes', 'string', new \App\Rules\UniqueIdNumber($userObj?->employee_id)],
+            'id_number' => 'sometimes|string|unique:employees,id_number,'.$employeeId,
             'phone' => 'nullable|string',
             'branch_id' => 'nullable|exists:branches,id',
             'zonal_id' => 'nullable|exists:zonals,id',
             'region_id' => 'nullable|exists:regions,id',
             'province_id' => 'nullable|exists:provinces,id',
             'designation_id' => 'nullable|exists:designations,id',
+            'reporting_manager_id' => 'nullable|exists:employees,id',
 
             'is_active' => 'sometimes|boolean',
             'can_login' => 'sometimes|boolean',

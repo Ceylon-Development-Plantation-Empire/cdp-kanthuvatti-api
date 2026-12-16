@@ -2,141 +2,307 @@
 
 namespace App\Http\Controllers\V1;
 
+use App\Exceptions\RuleException;
 use App\Http\Controllers\Controller;
+use App\Http\Requests\PrintDocumentRequest;
+use App\Http\Requests\ReasonRequest;
+use App\Http\Requests\UploadSignedCopyRequest;
+use App\Models\CollectionSheet;
 use App\Models\GeneratedDocument;
 use App\Models\Loan;
 use App\Models\Member;
-use App\Models\SignedCopyUpload;
-use App\Services\Access\BranchScope;
-use App\Services\Document\DocumentService;
+use App\Services\Documents\DocumentPrinter;
 use App\Traits\ActivityLogTrait;
-use App\Traits\ApiResponse;
+use App\Traits\FileUploadTrait;
+use App\Support\Status;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controllers\HasMiddleware;
 use Illuminate\Routing\Controllers\Middleware;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
-use Illuminate\Validation\Rule;
 
 class DocumentController extends Controller implements HasMiddleware
 {
-    use ActivityLogTrait, ApiResponse;
-
-    public function __construct(private DocumentService $documents, private BranchScope $scope) {}
+    use ActivityLogTrait, FileUploadTrait;
 
     public static function middleware(): array
     {
         return [
-            new Middleware('permission:documents.print', only: ['generate', 'print']),
-            new Middleware('permission:documents.view', only: ['index', 'lookup', 'pendingSigned', 'signers']),
-            new Middleware('permission:documents.download', only: ['download']),
-            new Middleware('permission:documents.reprint', only: ['reprint']),
-            new Middleware('permission:documents.signers.mark', only: ['markSigner']),
+            new Middleware('permission:Document Index', only: ['index']),
+            new Middleware('permission:Document Print', only: ['printLoan', 'printMember', 'printSheet']),
+            new Middleware('permission:Document Reprint', only: ['reprint']),
+            new Middleware('permission:Document Download', only: ['download', 'signedCopy']),
+            new Middleware('permission:Signed Copy Upload', only: ['uploadSignedCopy']),
+            new Middleware('permission:Signed Copy Verify', only: ['verifySignedCopy', 'rejectSignedCopy']),
         ];
     }
 
     public function index(Request $request)
     {
-        $data = $request->validate(['member_id' => ['required_without:loan_id', 'integer'], 'loan_id' => ['nullable', 'integer']]);
-        [$type, $owner] = isset($data['loan_id'])
-            ? [Loan::class, Loan::findOrFail($data['loan_id'])]
-            : [Member::class, Member::findOrFail($data['member_id'])];
-        $this->scope->ensure($owner->branch_id);
+        try {
+            $query = GeneratedDocument::query()->with(['template:id,code,name,version', 'generator:id,name']);
+            foreach (['loan_id', 'member_id', 'group_loan_id', 'collection_sheet_id', 'signed_status', 'document_no'] as $column) {
+                if ($request->filled($column)) {
+                    $query->where($column, $request->input($column));
+                }
+            }
+            $documents = $query->orderByDesc('id')->paginate(min($request->integer('per_page', 15), 100));
 
-        return $this->success(GeneratedDocument::with('signers')
-            ->where(['documentable_type' => $type, 'documentable_id' => $owner->id])
-            ->latest('id')->get()
-            ->map(fn (GeneratedDocument $d) => [
-                ...$d->only(['id', 'document_no', 'locale', 'pages', 'signed_status', 'print_count', 'generated_at']),
-                'signers' => $d->signers,
-                'signed_copy' => SignedCopyUpload::where('generated_document_id', $d->id)->latest('id')
-                    ->first(['id', 'review_status', 'review_remarks', 'uploaded_at']),
-            ]), 'Documents retrieved');
+            return response()->json(['status' => 'success', 'message' => 'Documents retrieved successfully', 'data' => $documents], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to retrieve documents',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    public function generate(Request $request)
+    public function printLoan(PrintDocumentRequest $request, string $id, DocumentPrinter $printer)
     {
-        $data = $request->validate([
-            'code' => ['required', Rule::in(DocumentService::CODES)],
-            'member_id' => ['required', 'integer', 'exists:members,id'],
-            'locale' => ['nullable', 'in:en,ta'],
-            'product_id' => ['required_if:code,repayment_schedule', 'nullable', 'integer', 'exists:loan_products,id'],
-            'principal' => ['required_if:code,repayment_schedule', 'nullable', 'numeric', 'min:1', 'max:10000000'],
-            'tenure' => ['nullable', 'integer', 'min:1', 'max:520'],
-            'start_date' => ['required_if:code,repayment_schedule', 'nullable', 'date'],
-            'purpose' => ['nullable', 'string', 'max:200'],
-        ]);
-        $member = Member::findOrFail($data['member_id']);
-        $this->scope->ensure($member->branch_id);
+        try {
+            $loan = Loan::find($id);
+            if (! $loan) {
+                return response()->json(['status' => 'error', 'message' => 'Loan not found'], 404);
+            }
+            $document = $printer->print($loan, $request->validated('code'), $request->validated('locale') ?? 'ta', $request->user());
+            $this->logActivity('PRINT', 'Document', "Printed {$document->document_no}", ['code' => $request->validated('code'), 'document_id' => $document->id]);
 
-        $document = $this->documents->generate($member, array_filter($data, fn ($v) => $v !== null), $request->user()->id);
-        $this->logActivity('GENERATE', 'Document', "Generated document: {$document->document_no}");
-
-        return $this->created($document->only(['id', 'document_no']), 'Document generated');
+            return response()->json(['status' => 'success', 'message' => 'Document printed successfully', 'data' => $document->refresh()], 201);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to print the document',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    public function print(string $id)
+    public function printMember(PrintDocumentRequest $request, string $id, DocumentPrinter $printer)
     {
-        return $this->success($this->find($id)->load('template'), 'Document retrieved');
+        try {
+            $member = Member::find($id);
+            if (! $member) {
+                return response()->json(['status' => 'error', 'message' => 'Member not found'], 404);
+            }
+            $document = $printer->print($member, $request->validated('code'), $request->validated('locale') ?? 'ta', $request->user());
+            $this->logActivity('PRINT', 'Document', "Printed {$document->document_no}", ['code' => $request->validated('code'), 'document_id' => $document->id]);
+
+            return response()->json(['status' => 'success', 'message' => 'Document printed successfully', 'data' => $document->refresh()], 201);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to print the document',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
+    public function printSheet(PrintDocumentRequest $request, string $id, DocumentPrinter $printer)
+    {
+        try {
+            $sheet = CollectionSheet::find($id);
+            if (! $sheet) {
+                return response()->json(['status' => 'error', 'message' => 'Collection sheet not found'], 404);
+            }
+            $document = $printer->print($sheet, $request->validated('code'), $request->validated('locale') ?? 'ta', $request->user());
+            $this->logActivity('PRINT', 'Document', "Printed {$document->document_no}", ['code' => $request->validated('code'), 'document_id' => $document->id]);
+
+            return response()->json(['status' => 'success', 'message' => 'Document printed successfully', 'data' => $document->refresh()], 201);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to print the document',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
     public function download(string $id)
     {
-        $document = $this->find($id);
-        abort_unless(Storage::disk('private')->exists($document->file_path), 404, 'Document file not found');
-        $this->logActivity('DOWNLOAD', 'Document', "Downloaded document: {$document->document_no}");
+        try {
+            $document = GeneratedDocument::find($id);
+            if (! $document) {
+                return response()->json(['status' => 'error', 'message' => 'Document not found'], 404);
+            }
 
-        return Storage::disk('private')->download($document->file_path, "{$document->document_no}.pdf");
+            return $this->stream($document, 'Downloaded', DocumentPrinter::fileName($document->document_no).'.pdf');
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to download the document',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
     public function reprint(string $id)
     {
-        $document = $this->find($id);
-        $document->increment('print_count');
-        $this->logActivity('REPRINT', 'Document', "Reprinted document: {$document->document_no}");
+        try {
+            $document = GeneratedDocument::find($id);
+            if (! $document) {
+                return response()->json(['status' => 'error', 'message' => 'Document not found'], 404);
+            }
 
-        return $this->success($document->only(['id', 'print_count']), 'Reprint recorded');
+            // The stored file, never rendered again: it reads exactly as it was signed.
+            $document->increment('print_count');
+            $count = $document->print_count;
+            $response = $this->stream($document, "Reprint {$count} of", DocumentPrinter::fileName($document->document_no)."-reprint-{$count}.pdf");
+            $response->headers->set('X-Reprint', (string) $count);
+
+            return $response;
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to reprint the document',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    public function lookup(Request $request)
+    public function signedCopy(string $id)
     {
-        $data = $request->validate(['no' => ['required', 'string', 'max:60']]);
-        $document = GeneratedDocument::where('document_no', $data['no'])->firstOrFail();
-        $this->scope->ensure($document->branchId());
+        try {
+            $document = GeneratedDocument::find($id);
+            if (! $document) {
+                return response()->json(['status' => 'error', 'message' => 'Document not found'], 404);
+            }
+            $disk = Storage::disk('private');
+            if (! $document->signed_file_path || ! $disk->exists($document->signed_file_path)) {
+                return response()->json(['status' => 'error', 'message' => 'There is no signed copy'], 404);
+            }
+            $this->logActivity('DOWNLOAD', 'Document', "Downloaded the signed copy of {$document->document_no}", ['document_id' => $document->id]);
 
-        return $this->success($document->only(['id', 'document_no', 'documentable_type', 'documentable_id', 'signed_status', 'generated_at', 'print_count']), 'Document found');
+            return $disk->response($document->signed_file_path);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to read the signed copy',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    public function pendingSigned(Request $request)
+    public function uploadSignedCopy(UploadSignedCopyRequest $request, string $id)
     {
-        $branches = $this->scope->ids();
+        try {
+            $document = GeneratedDocument::find($id);
+            if (! $document) {
+                return response()->json(['status' => 'error', 'message' => 'Document not found'], 404);
+            }
+            $hash = hash_file('sha256', $request->file('file')->getRealPath());
+            $document = DB::transaction(function () use ($request, $document) {
+                $document = GeneratedDocument::lockForUpdate()->findOrFail($document->id);
+                if (in_array($document->signed_status, ['not_required', 'verified'], true)) {
+                    throw new RuleException($document->signed_status === 'verified'
+                        ? 'The signed copy has been verified and cannot be replaced.' : 'This document is not signed.');
+                }
+                if ($document->loan_id && ! in_array(Loan::find($document->loan_id)->status, [Status::FORMING, Status::REVIEW, Status::ON_HOLD], true)) {
+                    throw new RuleException('The loan is past the stage where its form is signed.');
+                }
+                // Never an old path: earlier scans stay on disk.
+                $path = $this->handleFileUpload($request, 'file', null, 'documents/'.DocumentPrinter::fileName($document->document_no).'/signed');
+                $document->update([
+                    'signed_status' => 'uploaded', 'signed_file_path' => $path, 'signed_uploaded_by' => $request->user()->id,
+                    'signed_uploaded_at' => now(), 'signed_reviewed_by' => null, 'signed_reviewed_at' => null, 'signed_remarks' => null,
+                ]);
 
-        return $this->success(GeneratedDocument::where(fn ($q) => $q
-            ->where(fn ($m) => $m->where('documentable_type', Member::class)->whereIn('documentable_id', Member::whereIn('branch_id', $branches)->select('id')))
-            ->orWhere(fn ($l) => $l->where('documentable_type', Loan::class)->whereIn('documentable_id', Loan::whereIn('branch_id', $branches)->select('id'))))
-            ->whereIn('signed_status', ['awaiting', 'uploaded', 'rejected'])
-            ->latest('id')
-            ->paginate(min($request->integer('per_page', 15), 100), ['id', 'document_no', 'documentable_type', 'documentable_id', 'signed_status', 'generated_at']), 'Pending signed documents retrieved');
+                return $document;
+            });
+            $this->logActivity('UPLOAD', 'Document', "Uploaded the signed copy of {$document->document_no}", [
+                'document_id' => $document->id, 'path' => $document->signed_file_path, 'sha256' => $hash,
+            ]);
+
+            return response()->json(['status' => 'success', 'message' => 'Signed copy uploaded successfully', 'data' => $document], 201);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to upload the signed copy',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    public function signers(string $id)
+    public function verifySignedCopy(Request $request, string $id)
     {
-        return $this->success($this->find($id)->signers, 'Signers retrieved');
+        try {
+            $document = GeneratedDocument::find($id);
+            if (! $document) {
+                return response()->json(['status' => 'error', 'message' => 'Document not found'], 404);
+            }
+            if ($document->signed_status !== 'uploaded') {
+                throw new RuleException("A {$document->signed_status} signed copy cannot be verified.");
+            }
+            $document->update([
+                'signed_status' => 'verified', 'signed_remarks' => null,
+                'signed_reviewed_by' => $request->user()->id, 'signed_reviewed_at' => now(),
+            ]);
+            $this->logActivity('UPDATE', 'Document', "Signed copy of {$document->document_no} verified", ['document_id' => $document->id]);
+
+            return response()->json(['status' => 'success', 'message' => 'Signed copy verified', 'data' => $document], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to verify the signed copy',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    public function markSigner(Request $request, string $documentId, string $signerId)
+    public function rejectSignedCopy(ReasonRequest $request, string $id)
     {
-        $signer = $this->find($documentId)->signers()->findOrFail($signerId);
-        $data = $request->validate(['mark_type' => ['required', 'in:signature,thumb_impression']]);
-        $signer->forceFill([...$data, 'marked_by' => $request->user()->id, 'marked_at' => now()])->save();
+        try {
+            $document = GeneratedDocument::find($id);
+            if (! $document) {
+                return response()->json(['status' => 'error', 'message' => 'Document not found'], 404);
+            }
+            if ($document->signed_status !== 'uploaded') {
+                throw new RuleException("A {$document->signed_status} signed copy cannot be rejected.");
+            }
+            $document->update([
+                'signed_status' => 'rejected', 'signed_remarks' => $request->validated('reason'),
+                'signed_reviewed_by' => $request->user()->id, 'signed_reviewed_at' => now(),
+            ]);
+            $this->logActivity('UPDATE', 'Document', "Signed copy of {$document->document_no} rejected", ['document_id' => $document->id]);
 
-        return $this->success($signer, 'Signer marked');
+            return response()->json(['status' => 'success', 'message' => 'Signed copy rejected', 'data' => $document], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to reject the signed copy',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    private function find(string $id): GeneratedDocument
+    private function stream(GeneratedDocument $document, string $what, string $name)
     {
-        $document = GeneratedDocument::findOrFail($id);
-        $this->scope->ensure($document->branchId());
+        $disk = Storage::disk('private');
+        if (! $disk->exists($document->file_path)) {
+            return response()->json(['status' => 'error', 'message' => 'File not found'], 404);
+        }
+        $this->logActivity('DOWNLOAD', 'Document', "{$what} {$document->document_no}", ['document_id' => $document->id]);
 
-        return $document;
+        return $disk->response($document->file_path, $name);
     }
 }

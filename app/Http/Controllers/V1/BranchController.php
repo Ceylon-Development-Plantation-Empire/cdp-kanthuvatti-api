@@ -30,7 +30,7 @@ class BranchController extends Controller implements HasMiddleware
     {
         try {
             $perPage = min((int) $request->get('per_page', 15), 100);
-            $query = Branch::with(['province', 'region', 'zonal', 'district']);
+            $query = Branch::with(['province', 'region', 'zonal']);
 
             if ($request->has('search')) {
                 $query->search($request->search);
@@ -95,7 +95,7 @@ class BranchController extends Controller implements HasMiddleware
     public function show(string $id)
     {
         try {
-            $branch = Branch::with(['province', 'region', 'zonal', 'district'])->find($id);
+            $branch = Branch::with(['province', 'region', 'zonal'])->find($id);
 
             if (! $branch) {
                 return response()->json([
@@ -243,7 +243,7 @@ class BranchController extends Controller implements HasMiddleware
             }
 
             $branches = $query->select('id', 'name', 'code', 'city', 'province_id', 'region_id', 'zone_id')
-                ->with(['province:id,name', 'region:id,name', 'zonal:id,name', 'district:id,name_en,name_ta,lgd_code'])
+                ->with(['province:id,name', 'region:id,name', 'zonal:id,name'])
                 ->orderBy('name', 'asc')
                 ->get();
 

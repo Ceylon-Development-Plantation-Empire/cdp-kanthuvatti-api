@@ -18,8 +18,7 @@ class CreateBranchRequest extends FormRequest
         return [
             'name' => 'required|string|max:255',
             'code' => 'required|string|unique:branches,code|max:20',
-            'district_id' => ['nullable', 'exists:districts,id'],
-            'transactions_enabled' => ['sometimes', 'boolean'],
+            'group_id' => 'nullable|exists:groups,id',
             'address_line1' => 'required|string|max:255',
             'address_line2' => 'nullable|string|max:255',
             'city' => 'required|string|max:100',

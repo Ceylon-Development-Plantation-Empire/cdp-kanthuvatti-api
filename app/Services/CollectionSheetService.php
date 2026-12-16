@@ -1,0 +1,243 @@
+<?php
+
+namespace App\Services;
+
+use App\Exceptions\RuleException;
+use App\Models\Centre;
+use App\Models\CollectionSheet;
+use App\Models\CollectionSheetLine;
+use App\Models\Loan;
+use App\Models\LoanInstallment;
+use App\Models\LoanPayment;
+use App\Models\Member;
+use App\Models\Setting;
+use App\Models\User;
+use App\Support\Status;
+use Carbon\Carbon;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * One centre's collection of one day. Submitting posts the payments, all or none. Verifying confirms
+ * them. Sending back reverses them and opens the sheet again.
+ */
+class CollectionSheetService
+{
+    public function __construct(
+        private readonly PaymentService $payments,
+        private readonly NumberGenerator $numbers,
+    ) {}
+
+    /** The sheet of that centre and day, made or refreshed from what is due. */
+    public function open(Centre $centre, ?string $date, User $user): CollectionSheet
+    {
+        $date ??= Backdate::today();
+        if ($date > Backdate::today()) {
+            throw new RuleException('A collection sheet cannot be for a future date.', 'collection_date');
+        }
+
+        return DB::transaction(function () use ($centre, $date, $user) {
+            // Two people opening the same day wait for each other here.
+            Centre::whereKey($centre->id)->lockForUpdate()->first();
+            $sheet = CollectionSheet::where('centre_id', $centre->id)->whereDate('collection_date', $date)->first()
+                ?? CollectionSheet::create([
+                    'sheet_no' => $this->numbers->next('collection_sheet', $centre->branch_id),
+                    'centre_id' => $centre->id, 'collection_date' => $date, 'collected_by' => $user->id,
+                ]);
+            if ($sheet->status === Status::DRAFT) {
+                $this->build($sheet);
+            }
+
+            return $sheet;
+        });
+    }
+
+    /**
+     * @param  array{lines: list<array{line_id:int, received?:?string, covers?: list<array{member_id:int, amount:string}>}>,
+     *     collected_by?:?int, remarks?:?string, backdate_reason?:?string}  $data
+     */
+    public function submit(CollectionSheet $sheet, array $data, User $user): CollectionSheet
+    {
+        return DB::transaction(function () use ($sheet, $data, $user) {
+            $sheet = CollectionSheet::lockForUpdate()->findOrFail($sheet->id);
+            if ($sheet->status !== Status::DRAFT) {
+                throw new RuleException('This sheet has already been submitted.');
+            }
+            $branchId = $sheet->centre->branch_id;
+            $date = $sheet->collection_date->toDateString();
+            $this->requireWindow($sheet, $user, $data['backdate_reason'] ?? null, $branchId);
+
+            $lines = $sheet->lines()->with('installment')->get()->keyBy('id');
+            $entries = collect($data['lines'])->keyBy('line_id');
+            if ($entries->count() !== count($data['lines']) || $entries->keys()->diff($lines->keys())->isNotEmpty()) {
+                throw new RuleException('A line does not belong to this sheet or appears twice.', 'lines');
+            }
+            $collectedBy = $data['collected_by'] ?? $sheet->collected_by;
+
+            // Loan by loan, oldest instalment first: a later week takes money only once the earlier ones are full.
+            $byLoan = $lines->sortBy('installment.installment_no')->groupBy('installment.loan_id');
+            foreach ($byLoan as $loanId => $loanLines) {
+                $loan = Loan::lockForUpdate()->findOrFail($loanId);
+                $short = false;
+                foreach ($loanLines as $line) {
+                    $short = $this->post($loan, $line, $entries->get($line->id, []), $short, [
+                        'collected_on' => $date, 'collected_by' => $collectedBy, 'entered_by' => $user->id,
+                    ]);
+                }
+                $this->payments->closeIfPaid($loan, $user, $date);
+            }
+            if (! LoanPayment::live()->whereIn('collection_sheet_line_id', $lines->keys())->exists()) {
+                throw new RuleException('Enter what was collected: every line is empty.', 'lines');
+            }
+
+            $sheet->fill([
+                'collected_by' => $collectedBy, 'submitted_at' => now(),
+                'remarks' => $data['remarks'] ?? null, 'backdate_reason' => $data['backdate_reason'] ?? null,
+            ]);
+            $sheet->status = 'submitted';
+            $sheet->save();
+
+            return $sheet;
+        });
+    }
+
+    public function verify(CollectionSheet $sheet, User $user): CollectionSheet
+    {
+        return DB::transaction(function () use ($sheet, $user) {
+            $sheet = CollectionSheet::lockForUpdate()->findOrFail($sheet->id);
+            if ($sheet->status !== 'submitted') {
+                throw new RuleException('Only a submitted sheet can be verified.');
+            }
+            $sheet->fill(['verified_by' => $user->id, 'verified_at' => now()]);
+            $sheet->status = 'verified';
+            $sheet->save();
+
+            return $sheet;
+        });
+    }
+
+    /** A verified sheet is only corrected by reversing single payments. */
+    public function sendBack(CollectionSheet $sheet, string $reason, User $user): CollectionSheet
+    {
+        return DB::transaction(function () use ($sheet, $reason, $user) {
+            $sheet = CollectionSheet::lockForUpdate()->findOrFail($sheet->id);
+            if ($sheet->status !== 'submitted') {
+                throw new RuleException('Only a submitted sheet can be sent back.');
+            }
+            LoanPayment::live()->whereIn('collection_sheet_line_id', $sheet->lines()->pluck('id'))->orderByDesc('id')->get()
+                ->each(fn (LoanPayment $payment) => $this->payments->reverse($payment, $reason, $user));
+            $sheet->status = Status::DRAFT;
+            $sheet->fill(['submitted_at' => null, 'remarks' => $reason])->save();
+            $this->build($sheet);
+
+            return $sheet;
+        });
+    }
+
+    /** The sheet with its lines, each showing who owes what and what has been paid into it. */
+    public function present(CollectionSheet $sheet): CollectionSheet
+    {
+        $sheet->load(['centre:id,branch_id,code,name', 'collector:id,name', 'verifier:id,name', 'lines.installment.loan.member', 'lines.payments' => fn ($q) => $q->live()]);
+        $sheet->lines->each(function (CollectionSheetLine $line) {
+            $loan = $line->installment->loan;
+            $sum = fn (string $type) => (string) $line->payments->where('payment_type', $type)
+                ->reduce(fn ($total, $p) => $total->plus($p->amount), PaymentService::money(0));
+            $line->setAttribute('loan_id', $loan->id)->setAttribute('loan_no', $loan->loan_no)
+                ->setAttribute('member_id', $loan->member_id)->setAttribute('member_no', $loan->member->member_no)
+                ->setAttribute('name_ta', $loan->member->name_ta)->setAttribute('member_group_id', $loan->member_group_id)
+                ->setAttribute('installment_no', $line->installment->installment_no)
+                ->setAttribute('due_date', $line->installment->due_date->toDateString())
+                ->setAttribute('received', $sum('repayment'))->setAttribute('covered', $sum('group_cover'));
+            $line->unsetRelation('installment');
+        });
+
+        return $sheet;
+    }
+
+    /** Every unpaid instalment of the centre's running loans that has fallen due by that day. */
+    private function build(CollectionSheet $sheet): void
+    {
+        $date = $sheet->collection_date->toDateString();
+        $due = LoanInstallment::open()->whereDate('due_date', '<=', $date)
+            ->whereHas('loan', fn ($q) => $q->where('status', Status::DISBURSED)
+                ->whereHas('memberGroup', fn ($g) => $g->where('centre_id', $sheet->centre_id))
+                ->whereHas('events', fn ($e) => $e->where('event', 'disbursed')->whereDate('effective_on', '<=', $date)))
+            ->orderBy('loan_id')->orderBy('installment_no')->get()->keyBy('id');
+
+        foreach ($sheet->lines()->get() as $line) {
+            if ($row = $due->pull($line->loan_installment_id)) {
+                $line->update(['expected_amount' => (string) PaymentService::outstanding($row)]);
+            } elseif ($line->payments()->exists()) {
+                $line->update(['expected_amount' => '0']); // kept: reversed payments still point at it
+            } else {
+                $line->delete();
+            }
+        }
+        foreach ($due as $row) {
+            $sheet->lines()->create(['loan_installment_id' => $row->id, 'expected_amount' => (string) PaymentService::outstanding($row)]);
+        }
+    }
+
+    /** Posts one line. Returns whether this loan is now short, so that nothing may go to a later week. */
+    private function post(Loan $loan, CollectionSheetLine $line, array $entry, bool $short, array $common): bool
+    {
+        $owed = PaymentService::outstanding($line->installment->refresh());
+        $parts = [['repayment', $loan->member_id, PaymentService::money($entry['received'] ?? '0')]];
+        foreach ($entry['covers'] ?? [] as $cover) {
+            $payer = (int) $cover['member_id'];
+            if ($payer === $loan->member_id || ! Member::whereKey($payer)->where('member_group_id', $loan->member_group_id)->exists()) {
+                throw new RuleException('Only another member of the same group can cover a payment.', 'lines');
+            }
+            $parts[] = ['group_cover', $payer, PaymentService::money($cover['amount'])];
+        }
+        $total = array_reduce($parts, fn ($sum, array $part) => $sum->plus($part[2]), PaymentService::money(0));
+        if ($total->isZero()) {
+            return $short || ! $owed->isZero();
+        }
+
+        $who = "Loan {$loan->loan_no}, instalment {$line->installment->installment_no}";
+        if ($short) {
+            throw new RuleException("{$who}: an earlier instalment of this loan is not fully paid.", 'lines');
+        }
+        if ($total->isGreaterThan($owed)) {
+            throw new RuleException("{$who}: only {$owed} is owed.", 'lines');
+        }
+        if ($total->isLessThan($owed) && ! Setting::get('collection.allow_partial', $loan->branch_id)) {
+            throw new RuleException("{$who}: part payments are not allowed, {$owed} is owed.", 'lines');
+        }
+        foreach ($parts as [$type, $payer, $amount]) {
+            if (! $amount->isZero()) {
+                $this->payments->record($loan, $amount, $common + [
+                    'payment_type' => $type, 'payer_member_id' => $payer, 'collection_sheet_line_id' => $line->id,
+                ], $line->installment->refresh());
+            }
+        }
+
+        return $total->isLessThan($owed);
+    }
+
+    /** Entry later than the window of working days needs a permission and a written reason. */
+    private function requireWindow(CollectionSheet $sheet, User $user, ?string $reason, int $branchId): void
+    {
+        $window = (int) Setting::get('collection.entry_window_working_days', $branchId);
+        $weekend = Setting::get('working.weekend_days', $branchId);
+        $day = Carbon::parse($sheet->collection_date->toDateString());
+        $today = Carbon::parse(Backdate::today());
+        $late = 0;
+        while ($day->lt($today) && $late <= $window) {
+            $late += in_array($day->addDay()->dayOfWeek, $weekend, true) ? 0 : 1;
+        }
+        if ($late <= $window) {
+            return;
+        }
+        if (! $user->can('Collection Backdate')) {
+            throw new RuleException("The entry window of {$window} working days has passed.", null, 403);
+        }
+        // Layer 2 (spec 5F): a late entry needs the permission and the Super Admin role.
+        if (! $user->hasRole('Super Admin')) {
+            throw new RuleException('Only Super Admin can enter a sheet after its entry window.', null, 403);
+        }
+        if (trim((string) $reason) === '') {
+            throw new RuleException('Give the reason for the late entry.', 'backdate_reason');
+        }
+    }
+}

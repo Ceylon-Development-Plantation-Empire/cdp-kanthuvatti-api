@@ -1,40 +1,75 @@
-/.phpunit.cache
-/node_modules
+# Environment & secrets
+.env
+.env.*
+/auth.json
+/storage/*.key
+*.pem
+*.p12
+*.crt
+
+# Dependencies & build artifacts
+/vendor/
+/node_modules/
 /public/build
 /public/hot
 /public/storage
-/storage/*.key
-/storage/pail
-/storage/app/mpdf/
-/storage/app/private/
+
+# Documentation & markdown files
+*.md
+/docs/
+
+# Generated documents, uploads, exports & archives
+*.pdf
+*.xlsx
+*.xls
+*.csv
+*.zip
+/public/uploads/*
+/storage/app/mpdf/*
+/storage/app/private/*
+!/storage/app/private/.gitignore
 /storage/app/public/*
 !/storage/app/public/.gitignore
+
+# Storage, logs, caches & local databases
+*.log
+*.sqlite
+*.sqlite3
 /storage/logs/*
 !/storage/logs/.gitignore
 /storage/framework/cache/*
-!/storage/framework/cache/.gitignore
 /storage/framework/sessions/*
-!/storage/framework/sessions/.gitignore
-/storage/framework/testing/*
-!/storage/framework/testing/.gitignore
 /storage/framework/views/*
-!/storage/framework/views/.gitignore
-/bootstrap/cache/*.php
-/vendor
-/database/*.sqlite
-/database/*.sqlite-journal
-.env
-.env.backup
-.env.production
-.phpactor.json
+/storage/pail
+
+# Tests & IDE
+/.phpunit.cache
 .phpunit.result.cache
-Homestead.json
-Homestead.yaml
-npm-debug.log
-yarn-error.log
-auth.json
+_ide_helper.php
+_ide_helper_models.php
+.phpdoc/
+.phpstorm.meta.php
+.phpactor.json
 /.fleet
 /.idea
 /.nova
 /.vscode
 /.zed
+/api-docs
+Homestead.json
+Homestead.yaml
+
+# OS
+.DS_Store
+Thumbs.db
+/storage/app/backup-tmp/
+/storage/app/restore/
+/storage/app/backups/
+
+# Local only
+phpunit.xml
+.gitignore
+/env.example.placeholders
+
+# Keep this file tracked
+!/.gitignore

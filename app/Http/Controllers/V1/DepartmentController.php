@@ -21,11 +21,11 @@ class DepartmentController extends Controller implements HasMiddleware
     public static function middleware(): array
     {
         return [
-            new Middleware('permission:Department Index', only: ['index', 'show', 'getDesignations']),
-            new Middleware('permission:Department Create', only: ['store']),
-            new Middleware('permission:Department Update', only: ['update']),
-            new Middleware('permission:Department Delete', only: ['destroy']),
-            new Middleware('permission:Department Toggle Status', only: ['toggleStatus']),
+            new Middleware('permission:Department Index', ['only' => ['index', 'show']]),
+            new Middleware('permission:Department Create', ['only' => ['store']]),
+            new Middleware('permission:Department Update', ['only' => ['update']]),
+            new Middleware('permission:Department Delete', ['only' => ['destroy']]),
+            new Middleware('permission:Department Toggle Status', ['only' => ['toggleStatus']]),
         ];
     }
 
@@ -194,20 +194,6 @@ class DepartmentController extends Controller implements HasMiddleware
     /**
      * Get a list of departments (lightweight list).
      */
-    public function getDesignations(string $id)
-    {
-        $department = Department::findOrFail($id);
-
-        return response()->json([
-            'status' => 'success',
-            'message' => 'Designations retrieved successfully',
-            'data' => $department->designations()->active()
-                ->orderByDesc('order_weight')
-                ->orderBy('name')
-                ->get(['id', 'name', 'code', 'department_id', 'level', 'order_weight']),
-        ]);
-    }
-
     public function getDepartmentList()
     {
         try {

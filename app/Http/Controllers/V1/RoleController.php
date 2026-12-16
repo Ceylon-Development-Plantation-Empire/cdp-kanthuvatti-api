@@ -77,7 +77,7 @@ class RoleController extends Controller implements HasMiddleware
             $role = Role::create([
                 'name' => $data['name'],
                 'guard_name' => 'api',
-                'is_protected' => auth('api')->user()->hasRole('Super Admin') && ($data['is_protected'] ?? false),
+                'is_protected' => $data['is_protected'] ?? false,
             ]);
 
             if (isset($data['permissions']) && count($data['permissions']) > 0) {
@@ -130,10 +130,8 @@ class RoleController extends Controller implements HasMiddleware
 
     public function edit(string $id) {}
 
-    public function update(UpdateRoleRequest $request, string $id, \App\Services\Access\RoleGuard $roles)
+    public function update(UpdateRoleRequest $request, string $id)
     {
-        $roles->assertCanGrant(auth('api')->user(), Role::find($id), $request->validated('permissions') ?? []);
-
         try {
             $data = $request->validated();
 
@@ -159,7 +157,7 @@ class RoleController extends Controller implements HasMiddleware
                 $role->update(['name' => $data['name']]);
             }
 
-            if (isset($data['is_protected']) && auth('api')->user()->hasRole('Super Admin')) {
+            if (isset($data['is_protected'])) {
                 $role->update(['is_protected' => $data['is_protected']]);
             }
 
@@ -202,7 +200,7 @@ class RoleController extends Controller implements HasMiddleware
             if ($role->is_protected) {
                 return response()->json([
                     'status' => 'error',
-                    'message' => __('Cannot delete protected system role: ').$role->name,
+                    'message' => 'Cannot delete protected system role: '.$role->name,
                     'data' => [
                         'role_name' => $role->name,
                         'protected' => true,

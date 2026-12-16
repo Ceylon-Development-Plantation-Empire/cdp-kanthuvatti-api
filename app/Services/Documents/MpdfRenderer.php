@@ -7,77 +7,65 @@ use Mpdf\Config\ConfigVariables;
 use Mpdf\Config\FontVariables;
 use Mpdf\Mpdf;
 
-class MpdfRenderer implements PdfRenderer
+class MpdfRenderer
 {
-    public function render(
-        string $html,
-        string $documentNo,
-        string $printedAt,
-        string $paper = 'A4',
-        string $orientation = 'P',
-    ): PdfResult {
+    /** @param  array{size:string, orientation:string, margins:array<string, int|float>}  $page */
+    public function render(string $html, string $documentNo, string $printedAt, array $page, string $title, bool $placed = false): PdfResult
+    {
+        $tamil = config('documents.font_tamil');
+        $latin = config('documents.font_latin');
         $tempDir = storage_path('app/mpdf');
         File::ensureDirectoryExists($tempDir);
-
-        $defaultConfig = (new ConfigVariables)->getDefaults();
-        $defaultFontConfig = (new FontVariables)->getDefaults();
-
-        $format = strtoupper($orientation) === 'L' ? "{$paper}-L" : $paper;
+        $margins = $page['margins'];
 
         $mpdf = new Mpdf([
             'mode' => 'utf-8',
-            'format' => $format,
-            'margin_top' => 28,
-            'margin_bottom' => 16,
-            'margin_left' => 12,
-            'margin_right' => 12,
+            'format' => $page['orientation'] === 'L' ? "{$page['size']}-L" : $page['size'],
+            'margin_top' => $margins['top'],
+            'margin_bottom' => $margins['bottom'],
+            'margin_left' => $margins['left'],
+            'margin_right' => $margins['right'],
+            'margin_header' => 4,
+            'margin_footer' => 4,
             'tempDir' => $tempDir,
-            'fontDir' => array_merge($defaultConfig['fontDir'], [resource_path('fonts')]),
-            'fontdata' => $defaultFontConfig['fontdata'] + [
-                'notosanstamil' => [
-                    'R' => 'NotoSansTamil-Regular.ttf',
-                    'B' => 'NotoSansTamil-Bold.ttf',
-                    'useOTL' => 0xFF,
-                ],
-                'notosans' => [
-                    'R' => 'NotoSans-Regular.ttf',
-                    'B' => 'NotoSans-Bold.ttf',
-                ],
+            'fontDir' => array_merge((new ConfigVariables)->getDefaults()['fontDir'], [resource_path('fonts')]),
+            'fontdata' => (new FontVariables)->getDefaults()['fontdata'] + [
+                $tamil => ['R' => 'NotoSansTamil-Regular.ttf', 'B' => 'NotoSansTamil-Bold.ttf', 'useOTL' => 0xFF],
+                $latin => ['R' => 'NotoSans-Regular.ttf', 'B' => 'NotoSans-Bold.ttf'],
             ],
-            'default_font' => 'notosanstamil',
-            // The Tamil font has no Latin letters or digits in some weights; take missing glyphs from Noto Sans.
+            'default_font' => $latin,
+            // Tamil runs are switched to the Tamil font; anything either font lacks comes from the other.
             'useSubstitutions' => true,
-            'backupSubsFont' => ['notosans'],
+            'backupSubsFont' => [$tamil, $latin],
             'autoScriptToLang' => true,
             'autoLangToFont' => true,
             'languageToFont' => new TamilLanguageToFont,
         ]);
 
-        $safeDocNo = e($documentNo);
-        $safePrintedAt = e($printedAt);
+        // A table is never shrunk to fit its text: it keeps the size it was given and long text wraps.
+        $mpdf->shrink_tables_to_fit = 0;
 
-        $mpdf->SetHTMLHeader(
-            '<table width="100%" style="font-size: 8pt; border-collapse: collapse;"><tr>'
-            .'<td style="vertical-align: middle;">'.$safeDocNo.'</td>'
-            .'<td align="right" style="vertical-align: middle;"><barcode code="'.$safeDocNo.'" type="QR" size="0.7" error="M" /></td>'
-            .'</tr></table>'
-        );
-
-        $mpdf->SetHTMLFooter(
-            '<table width="100%" style="font-size: 8pt; border-collapse: collapse;"><tr>'
-            .'<td>'.$safeDocNo.' · '.$safePrintedAt.'</td>'
-            .'<td align="right">'.__('application.page', ['page' => '{PAGENO}', 'total' => '{nbpg}']).'</td>'
-            .'</tr></table>'
-        );
-
+        $mpdf->SetTitle($title);
+        // Only a preview carries a mark; a printed form carries nothing the designer did not place.
+        if ($documentNo === 'PREVIEW') {
+            $mpdf->SetWatermarkText('PREVIEW', 0.07);
+            $mpdf->showWatermarkText = true;
+        }
+        // A placed layout draws everything itself, the number and the code included (they are elements).
+        if (! $placed) {
+            // The number and its code let a scanned form be matched to the record it came from.
+            $mpdf->SetHTMLHeader(
+                '<table width="100%" style="font-size: 7pt; border-collapse: collapse;"><tr><td style="vertical-align: middle;">'.e($documentNo).'</td>'
+                .'<td align="right"><barcode code="'.e($documentNo).'" type="QR" size="0.5" error="M" /></td></tr></table>'
+            );
+            $mpdf->SetHTMLFooter(
+                '<table width="100%" style="font-size: 7pt; border-collapse: collapse;"><tr><td>'.e($documentNo).' · '.e($printedAt).'</td>'
+                .'<td align="right">'.__('application.page', ['page' => '{PAGENO}', 'total' => '{nbpg}']).'</td></tr></table>'
+            );
+        }
         $mpdf->WriteHTML($html);
-
         $bytes = $mpdf->OutputBinaryData();
 
-        return new PdfResult(
-            bytes: $bytes,
-            pages: $mpdf->page,
-            sha256: hash('sha256', $bytes),
-        );
+        return new PdfResult($bytes, $mpdf->page, hash('sha256', $bytes));
     }
 }
