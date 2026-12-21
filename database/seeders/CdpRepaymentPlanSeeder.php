@@ -6,30 +6,27 @@ use App\Models\RepaymentPlan;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\DB;
 
-/** The CDP weekly plan (spec section 9). Seed data only: staff change it in the app. */
+/** The CDP weekly plan of a new install, as a draft: Super Admin approves and activates it before lending. */
 class CdpRepaymentPlanSeeder extends Seeder
 {
     public function run(): void
     {
         DB::transaction(function () {
-            $plan = RepaymentPlan::firstOrCreate(['code' => 'CDP-40W'], [
-                'name' => 'CDP 40 week plan', 'loan_type' => 'both', 'frequency' => 'weekly',
-                'min_amount' => 1000, 'max_amount' => 1000000, 'entry_mode' => 'amount', 'reference_amount' => 30000,
-                'interest_rate_min' => 24, 'interest_rate_default' => 24, 'interest_rate_max' => 28,
-                'fee_rate_min' => 1, 'fee_rate_default' => '3.9333', 'fee_rate_max' => 4,
-                'fee_collect' => 'deduct', 'fee_round_to' => 1,
-            ]);
-            if (! $plan->wasRecentlyCreated) {
+            if (RepaymentPlan::where('code', 'CDP-40W')->exists()) {
                 return;
             }
-
-            // Per week, on the reference amount of 30,000.
-            foreach ([[1, 25, '180', '800'], [26, 35, '180', '700'], [36, 40, '180', '600']] as $i => [$from, $to, $interest, $principal]) {
-                $plan->stages()->create([
-                    'stage_no' => $i + 1, 'name' => 'Stage '.($i + 1), 'from_period' => $from, 'to_period' => $to,
-                    'interest_value' => $interest, 'principal_value' => $principal,
-                ]);
-            }
+            $plan = RepaymentPlan::create([
+                'code' => 'CDP-40W', 'name' => 'CDP 40 week plan', 'effective_from' => '2026-01-01', 'loan_type' => 'both', 'frequency' => 'weekly',
+                'reference_amount' => 30000, 'total_duration' => 40, 'interest_rate_default' => 24, 'interest_mode' => 'SAME', 'weekly_interest' => 180,
+                'min_amount' => 1000, 'max_amount' => 1000000, 'amount_increment' => 1, 'rounding_unit' => 1,
+                'fee_rate_min' => 1, 'fee_rate_default' => '3.933333', 'fee_rate_max' => 4,
+                'gst_treatment' => 'ADDED_ON_TOP', 'gst_rate' => 18,
+            ]);
+            // Weeks, Principal Each and one weekly interest of 180 for every stage; the rates are worked out from them.
+            $plan->stages()->createMany(RepaymentPlan::derive(['interest_mode' => 'SAME', 'weekly_interest' => '180', 'stages' => array_map(
+                fn (array $s) => array_combine(['duration', 'principal_value'], $s),
+                [[25, 800], [10, 700], [5, 600]],
+            )])['stages']);
         });
     }
 }

@@ -13,8 +13,10 @@ use App\Models\Territory;
 use App\Services\Backdate;
 use App\Services\CollectionSheetService;
 use App\Services\CustomValues;
+use App\Services\LoanCalculator;
 use App\Services\PaymentService;
 use App\Support\AmountInWords;
+use Brick\Math\BigDecimal;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Storage;
 use NumberFormatter;
@@ -110,6 +112,9 @@ class DocumentData
         $disbursed = $loan->events()->where('event', 'disbursed')->first()?->effective_on;
         $period = ['weekly' => 'weeks', 'fortnightly' => 'fortnights', 'monthly' => 'months'][$terms['plan']['frequency']];
 
+        // What the rows of the schedule add up to, so the paper can be reconciled with the agreed totals.
+        $source = $installments->isNotEmpty() ? $installments->map(fn ($r) => [$r->principal_due, $r->interest_due]) : collect($terms['rows'])->map(fn (array $r) => [$r['principal'], $r['interest']]);
+        $sum = fn (int $i) => $source->reduce(fn (BigDecimal $total, array $r) => $total->plus((string) $r[$i]), BigDecimal::zero());
         // The group and centre of the loan, which stay even if the member later moves.
         $data['values'] = [
             'loan.no' => $loan->loan_no,
@@ -125,6 +130,11 @@ class DocumentData
             'loan.total_payable' => $this->money($terms['total_repayment']),
             'loan.fee' => $this->money($terms['fee']),
             'loan.net_disbursement' => $this->money($terms['net_disbursement']),
+            'loan.schedule_principal' => $this->money((string) $sum(0)),
+            'loan.schedule_interest' => $this->money((string) $sum(1)),
+            'loan.schedule_total' => $this->money((string) $sum(0)->plus($sum(1))),
+            'loan.stage_summary' => collect($terms['stages'] ?? [])->values()->map(fn (array $s, int $i) => ($i + 1).') '.$s['from'].'–'.$s['to']
+                .' : '.$this->money($s['principal']).' + '.$this->money($s['interest']))->implode('    '),
             'plan.code' => $loan->plan->code,
             'plan.name' => (string) $loan->plan->name,
             'witness.1' => (string) $loan->witnesses->get(0)?->name,
@@ -134,9 +144,20 @@ class DocumentData
 
         // Before payout there are no dates yet: the agreed amounts are printed with the date left open.
         $rows = $installments->isNotEmpty()
-            ? $installments->map(fn ($r) => ['no' => $r->installment_no, 'due' => $this->date($r->due_date), 'p' => $r->principal_due, 'i' => $r->interest_due, 'f' => $r->fee_due])
-            : collect($terms['rows'])->map(fn (array $r) => ['no' => $r['installment_no'], 'due' => '', 'p' => $r['principal'], 'i' => $r['interest'], 'f' => $r['fee']]);
-        $data['rows']['schedule'] = $rows->map(fn (array $r) => [
+            ? $installments->map(fn ($r) => ['s' => $r->stage_no, 'no' => $r->installment_no, 'due' => $this->date($r->due_date), 'p' => $r->principal_due, 'i' => $r->interest_due, 'f' => $r->fee_due])
+            : collect($terms['rows'])->map(fn (array $r) => ['s' => $r['stage_no'], 'no' => $r['installment_no'], 'due' => '', 'p' => $r['principal'], 'i' => $r['interest'], 'f' => $r['fee']]);
+        $running = app(LoanCalculator::class)->running($terms, $rows->map(fn (array $r) => ['principal' => $r['p'], 'stage_no' => $r['s']]));
+        $repaid = [];
+        $soFar = BigDecimal::zero();
+        foreach ($rows->values() as $r) {
+            $repaid[] = (string) ($soFar = $soFar->plus((string) $r['p'])->plus((string) $r['i']));
+        }
+        $data['rows']['schedule'] = $rows->values()->map(fn (array $r, int $i) => [
+            'stage' => (string) $r['s'],
+            'cumulative_repaid' => $this->money($repaid[$i]),
+            'opening_principal' => $this->money($running[$i]['opening']), 'closing_principal' => $this->money($running[$i]['closing']),
+            'rate_slab' => $running[$i]['rate_slab'] === null ? '' : $running[$i]['rate_slab'].'%',
+            'instalment' => $this->money((float) $r['p'] + (float) $r['i']),
             'installment_no' => (string) $r['no'], 'due_date' => $r['due'], 'principal_due' => $this->money($r['p']),
             'interest_due' => $this->money($r['i']), 'fee_due' => $this->money($r['f']),
             'total_due' => $this->money((float) $r['p'] + (float) $r['i'] + (float) $r['f']), // display only
@@ -218,7 +239,8 @@ class DocumentData
     private function money(mixed $value, int $decimals = 2): string
     {
         $format = new NumberFormatter('en_IN', NumberFormatter::DECIMAL);
-        $format->setAttribute(NumberFormatter::FRACTION_DIGITS, $decimals);
+        // Whole rupees are printed without paise; only an old amount that has them keeps them.
+        $format->setAttribute(NumberFormatter::FRACTION_DIGITS, fmod((float) $value, 1) == 0.0 ? 0 : $decimals);
 
         return $format->format((float) $value); // display only
     }

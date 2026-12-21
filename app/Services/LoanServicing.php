@@ -41,13 +41,16 @@ class LoanServicing
             $dates = $this->calculator->datesFrom($loan->terms_snapshot['plan']['frequency'], Carbon::parse($first), $count);
 
             $shares = [];
+            $unit = BigDecimal::of((string) ($loan->rounding_unit ?? 1));
             foreach (['principal', 'interest', 'fee'] as $part) {
                 $total = PaymentService::total($rows, [$part]);
-                $each = $total->dividedBy($count, 2, RoundingMode::DOWN);
+                // In the loan's rounding unit; the last instalment takes what does not divide.
+                $each = $total->dividedBy($unit->multipliedBy($count), 0, RoundingMode::DOWN)->multipliedBy($unit)->toScale(2);
                 $shares[$part] = array_fill(0, $count, $each);
                 $shares[$part][$count - 1] = $total->minus($each->multipliedBy($count - 1));
             }
             $this->rewrite($loan, $rows->values(), $dates, $shares);
+            $loan->restateBalances();
 
             $loan->events()->create([
                 'event' => 'rescheduled', 'from_status' => $loan->status, 'to_status' => $loan->status,

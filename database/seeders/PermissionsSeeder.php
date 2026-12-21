@@ -130,6 +130,8 @@ class PermissionsSeeder extends Seeder
             ['name' => 'Repayment Plan Update', 'group_name' => 'Repayment Plan Management Permissions'],
             ['name' => 'Repayment Plan Delete', 'group_name' => 'Repayment Plan Management Permissions'],
             ['name' => 'Repayment Plan Toggle Status', 'group_name' => 'Repayment Plan Management Permissions'],
+            ['name' => 'Repayment Plan Approve', 'group_name' => 'Repayment Plan Management Permissions'],
+            ['name' => 'Repayment Plan Activate', 'group_name' => 'Repayment Plan Management Permissions'],
 
             /* Loans (the rest arrive with the loan module) */
             ['name' => 'Loan Create', 'group_name' => 'Loan Management Permissions'],

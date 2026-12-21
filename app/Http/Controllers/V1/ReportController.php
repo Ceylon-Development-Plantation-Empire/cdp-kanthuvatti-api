@@ -43,7 +43,8 @@ class ReportController extends Controller
                 fprintf($handle, chr(0xEF).chr(0xBB).chr(0xBF));
                 fputcsv($handle, $export['headers']);
                 foreach ($export['data'] as $row) {
-                    fputcsv($handle, $row);
+                    // No paise: whole rupees are written without a decimal part.
+                    fputcsv($handle, preg_replace('/^(-?\d+)\.00$/', '$1', $row));
                 }
                 fclose($handle);
             }, 200, [

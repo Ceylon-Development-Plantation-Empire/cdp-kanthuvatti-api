@@ -28,6 +28,9 @@ class Catalog
             'installment_no' => ['ta' => 'எண்', 'en' => 'No.'], 'due_date' => ['ta' => 'செலுத்தும் நாள்', 'en' => 'Due date'],
             'principal_due' => ['ta' => 'அசல்', 'en' => 'Principal'], 'interest_due' => ['ta' => 'வட்டி', 'en' => 'Interest'],
             'fee_due' => ['ta' => 'கட்டணம்', 'en' => 'Fee'], 'total_due' => ['ta' => 'மொத்தம்', 'en' => 'Total'],
+            'stage' => ['ta' => 'கட்டம்', 'en' => 'Stage'], 'cumulative_repaid' => ['ta' => 'இதுவரை செலுத்தியது', 'en' => 'Repaid so far'],
+            'opening_principal' => ['ta' => 'தொடக்க நிலுவை', 'en' => 'Opening principal'], 'closing_principal' => ['ta' => 'முடிவு நிலுவை', 'en' => 'Closing principal'],
+            'rate_slab' => ['ta' => 'வட்டி விகிதம்', 'en' => 'Rate slab'], 'instalment' => ['ta' => 'தவணை', 'en' => 'Instalment'],
         ],
         'collection_lines' => [
             'group' => ['ta' => 'குழு', 'en' => 'Group'], 'member_no' => ['ta' => 'உறுப்பினர் எண்', 'en' => 'Member no.'],
@@ -57,6 +60,8 @@ class Catalog
         'loan.interest_rate' => ['வட்டி விகிதம்', 'Interest rate'], 'loan.total_interest' => ['மொத்த வட்டி', 'Total interest'],
         'loan.total_payable' => ['செலுத்த வேண்டிய மொத்தம்', 'Total payable'], 'loan.fee' => ['ஆவணக் கட்டணம்', 'Documentation fee'],
         'loan.net_disbursement' => ['கையில் பெறும் தொகை', 'Net payout'],
+        'loan.schedule_principal' => ['அட்டவணை அசல் மொத்தம்', 'Schedule principal total'], 'loan.schedule_interest' => ['அட்டவணை வட்டி மொத்தம்', 'Schedule interest total'],
+        'loan.schedule_total' => ['அட்டவணை மொத்தம்', 'Schedule total'], 'loan.stage_summary' => ['கட்டச் சுருக்கம்', 'Stage summary'],
         'plan.name' => ['திட்டம்', 'Plan'], 'plan.code' => ['திட்டக் குறியீடு', 'Plan code'],
         'witness.1' => ['சாட்சி 1', 'Witness 1'], 'witness.2' => ['சாட்சி 2', 'Witness 2'],
         'date.today' => ['இன்றைய தேதி', 'Printing date'],

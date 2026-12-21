@@ -2,10 +2,12 @@
 
 namespace App\Http\Controllers\V1;
 
+use App\Exceptions\RuleException;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\SyncPlanDocumentsRequest;
 use App\Models\DocumentType;
 use App\Models\RepaymentPlan;
+use App\Models\RepaymentPlanDocumentType;
 use App\Traits\ActivityLogTrait;
 use Illuminate\Routing\Controllers\HasMiddleware;
 use Illuminate\Routing\Controllers\Middleware;
@@ -54,7 +56,12 @@ class RepaymentPlanDocumentController extends Controller implements HasMiddlewar
                 return response()->json(['status' => 'error', 'message' => 'Repayment plan not found'], 404);
             }
             DB::transaction(function () use ($plan, $request) {
-                $plan->documentRules()->delete();
+                $plan = RepaymentPlan::lockForUpdate()->findOrFail($plan->id);
+                if ($plan->status !== RepaymentPlan::DRAFT) {
+                    throw new RuleException(RepaymentPlanDocumentType::LOCKED, 'documents');
+                }
+                // One by one, so the model guard sees each.
+                $plan->documentRules->each->delete();
                 foreach ($request->validated('documents') as $row) {
                     $plan->documentRules()->create(['document_type_id' => $row['document_type_id'], 'requirement' => $row['requirement']]);
                 }
@@ -62,6 +69,8 @@ class RepaymentPlanDocumentController extends Controller implements HasMiddlewar
             $this->logActivity('UPDATE', 'Repayment plan', "Loan documents set for plan: {$plan->code}", ['repayment_plan_id' => $plan->id]);
 
             return $this->show($id);
+        } catch (RuleException $e) {
+            return $e->respond();
         } catch (\Throwable $th) {
             return $this->failed('Failed to save plan documents', $th);
         }

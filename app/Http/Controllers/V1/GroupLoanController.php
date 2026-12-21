@@ -93,11 +93,11 @@ class GroupLoanController extends Controller implements HasMiddleware
         try {
             $data = $request->validated();
             $groups->group($data);
-            ['snapshot' => $each] = $loans->terms(['principal' => $data['amount_per_member']] + $data, $request->user(), 'group');
+            ['snapshot' => $each] = $loans->terms(['principal' => $data['amount_per_member']] + $data, 'group');
             $members = count($data['member_ids']);
             $total = fn (string $key) => (string) BigDecimal::of($each[$key])->multipliedBy($members)->toScale(2);
 
-            return response()->json(['status' => 'success', 'message' => 'Group loan calculated successfully', 'data' => ['members' => $members, 'per_member' => $each, 'totals' => collect(['principal', 'total_interest', 'fee', 'net_disbursement', 'total_repayment', 'final_payable'])->mapWithKeys(fn (string $key) => [$key => $total($key)])]], 200);
+            return response()->json(['status' => 'success', 'message' => 'Group loan calculated successfully', 'data' => ['members' => $members, 'per_member' => $each, 'totals' => collect(['principal', 'total_interest', 'fee', 'gst', 'total_charges', 'net_disbursement', 'total_repayment', 'total_customer_cost'])->mapWithKeys(fn (string $key) => [$key => $total($key)])]], 200);
         } catch (LoanTermsException $e) {
             return (new RuleException($e->getMessage(), $e->field, $e->status, $e->replace))->respond();
         } catch (RuleException $e) {

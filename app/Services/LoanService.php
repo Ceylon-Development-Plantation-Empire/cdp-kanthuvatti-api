@@ -16,7 +16,7 @@ use Illuminate\Support\Facades\DB;
 /** Entering a loan and paying it out. Amounts come only from LoanCalculator. */
 class LoanService
 {
-    private const TERMS = ['repayment_plan_id', 'principal', 'loan_date', 'interest_rate', 'fee_rate', 'rate_reason'];
+    private const TERMS = ['repayment_plan_id', 'principal', 'loan_date'];
 
     public function __construct(
         private readonly LoanCalculator $calculator,
@@ -26,24 +26,17 @@ class LoanService
     ) {}
 
     /**
-     * The terms as they would be saved. allow_above_max comes from the user's permission, never the request.
+     * The terms as they would be saved. All pricing comes from the plan.
      *
      * @return array{plan: RepaymentPlan, snapshot: array<string, mixed>}
      */
-    public function terms(array $data, User $user, string $loanType, ?int $branchId = null): array
+    public function terms(array $data, string $loanType): array
     {
         $plan = RepaymentPlan::with('stages')->findOrFail($data['repayment_plan_id']);
         if (! in_array($plan->loan_type, [$loanType, 'both'], true)) {
             throw new RuleException("This plan is not for {$loanType} loans.", 'repayment_plan_id');
         }
-        $snapshot = $this->calculator->calculate($plan, (string) $data['principal'], Carbon::parse($data['loan_date']), [
-            'interest_rate' => $data['interest_rate'] ?? null,
-            'fee_rate' => $data['fee_rate'] ?? null,
-            'rate_reason' => $data['rate_reason'] ?? null,
-            // Layer 2 (spec 5F): the permission and the Super Admin role.
-            'allow_above_max' => $user->can('Loan Rate Above Max') && $user->hasRole('Super Admin'),
-            'branch_id' => $branchId,
-        ]);
+        $snapshot = $this->calculator->calculate($plan, (string) $data['principal'], Carbon::parse($data['loan_date']));
 
         return ['plan' => $plan, 'snapshot' => $snapshot];
     }
@@ -58,7 +51,7 @@ class LoanService
             }
             $branchId = $member->memberGroup->centre->branch_id;
 
-            $loan = Loan::create($this->columns($data, $user, $groupLoanId ? 'group' : 'individual', $branchId) + [
+            $loan = Loan::create($this->columns($data, $groupLoanId ? 'group' : 'individual') + [
                 'loan_no' => $this->numbers->next('loan', $branchId),
                 'member_id' => $member->id,
                 'member_group_id' => $member->member_group_id,
@@ -96,11 +89,10 @@ class LoanService
                 }
                 $current = [
                     'repayment_plan_id' => $loan->repayment_plan_id, 'principal' => $loan->principal,
-                    'loan_date' => $loan->loan_date->toDateString(), 'interest_rate' => $loan->interest_rate,
-                    'fee_rate' => $loan->fee_rate, 'rate_reason' => $loan->rate_override_reason,
+                    'loan_date' => $loan->loan_date->toDateString(),
                 ];
                 $changes = array_intersect_key($others, array_flip(self::TERMS))
-                    ? $this->columns(array_merge($current, $others), $user, 'individual', $loan->branch_id)
+                    ? $this->columns(array_merge($current, $others), 'individual')
                     : [];
                 $loan->update($changes + array_intersect_key($others, ['purpose' => 1, 'place' => 1]));
                 if (array_key_exists('witnesses', $others)) {
@@ -167,7 +159,7 @@ class LoanService
                 throw new RuleException('Collect the fee before disbursing.');
             }
             $date = Backdate::resolve($date, $backdateReason, $user, $loan->branch_id, max($this->lastStep($loan), $fee?->collected_on->toDateString()), 'disbursed_on');
-            if ($terms['fee_collect'] === 'deduct' && (float) $terms['fee'] > 0) {
+            if ($terms['fee_collect'] === 'deduct' && (float) $terms['total_charges'] > 0) {
                 $this->payFee($loan, $user, $date, $backdateReason);
             }
 
@@ -178,13 +170,19 @@ class LoanService
                 count($terms['rows']),
                 (int) Setting::get('loan.first_due_after_days', $loan->branch_id),
             );
+            $balances = $this->calculator->running($terms, $terms['rows']);
             foreach ($terms['rows'] as $i => $row) {
                 $loan->installments()->create([
+                    'opening_principal' => $balances[$i]['opening'], 'closing_principal' => $balances[$i]['closing'],
                     'installment_no' => $row['installment_no'], 'stage_no' => $row['stage_no'], 'due_date' => $dates[$i],
                     'principal_due' => $row['principal'], 'interest_due' => $row['interest'], 'fee_due' => $row['fee'],
                 ]);
             }
 
+            // A loan entered before the totals were columns gets them now, from the terms it was agreed on.
+            if ($loan->total_customer_cost === null) {
+                $loan->fill(Loan::totals($terms, $loan->plan));
+            }
             $loan->fill(['payout_mode' => $mode, 'payout_reference' => $reference]);
             $this->payments->move($loan, 'disbursed', 'disbursed', $user, $backdateReason, $date, $key);
 
@@ -193,10 +191,9 @@ class LoanService
     }
 
     /** @return array<string, mixed> the loan's terms columns */
-    private function columns(array $data, User $user, string $loanType, int $branchId): array
+    private function columns(array $data, string $loanType): array
     {
-        ['plan' => $plan, 'snapshot' => $snapshot] = $this->terms($data, $user, $loanType, $branchId);
-        $aboveMax = $snapshot['interest_rate_above_max'];
+        ['plan' => $plan, 'snapshot' => $snapshot] = $this->terms($data, $loanType);
 
         return [
             'repayment_plan_id' => $plan->id,
@@ -206,9 +203,7 @@ class LoanService
             'interest_rate' => $snapshot['interest_rate'],
             'fee_rate' => $snapshot['fee_rate'],
             'loan_date' => $data['loan_date'],
-            'rate_override_reason' => $aboveMax ? $data['rate_reason'] : null,
-            'rate_override_by' => $aboveMax ? $user->id : null,
-        ];
+        ] + Loan::totals($snapshot, $plan);
     }
 
     private function witnesses(Loan $loan, array $witnesses): void
@@ -229,7 +224,8 @@ class LoanService
         $loan->payments()->create([
             'receipt_no' => $this->numbers->next('receipt', $loan->branch_id),
             'payment_type' => 'fee',
-            'amount' => $loan->terms_snapshot['fee'],
+            'amount' => $loan->terms_snapshot['total_charges'],
+            'gst_amount' => $loan->terms_snapshot['gst'],
             'collected_on' => $date,
             'reason' => $reason,
             'payer_member_id' => $loan->member_id,
