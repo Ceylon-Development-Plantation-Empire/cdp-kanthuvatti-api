@@ -10,6 +10,7 @@ use App\Models\Member;
 use App\Models\Setting;
 use App\Models\User;
 use Brick\Math\BigDecimal;
+use Brick\Math\RoundingMode;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -96,6 +97,10 @@ class PaymentService
             throw new RuleException('Money cannot be collected before the loan was paid out.', 'collected_on');
         }
 
+        if ($amount->hasNonZeroFractionalPart()) {
+            throw new RuleException('Enter the amount in whole rupees.', 'amount');
+        }
+
         $rows = $loan->installments()->open()->when($only, fn ($q) => $q->whereKey($only->id))->lockForUpdate()->get();
         $owed = self::total($rows);
         if ($amount->isLessThanOrEqualTo(0) || $amount->isGreaterThan($owed)) {
@@ -137,6 +142,7 @@ class PaymentService
                 'receipt_no' => $this->numbers->next('receipt', $loan->branch_id),
                 'payment_type' => 'reversal',
                 'amount' => (string) self::money($payment->amount)->negated(),
+                'gst_amount' => (string) self::money($payment->gst_amount)->negated(),
                 'collected_on' => Backdate::today(),
                 'payer_member_id' => $payment->payer_member_id,
                 'collection_sheet_line_id' => $payment->collection_sheet_line_id,
@@ -255,12 +261,34 @@ class PaymentService
                 }
             }
         }
+        $fees = array_reduce($taken, fn (BigDecimal $sum, array $parts) => $sum->plus($parts['fee'] ?? 0), self::money(0));
         foreach ($rows as $row) {
             if (isset($taken[$row->id])) {
                 $payment->allocations()->create(['loan_installment_id' => $row->id] + $taken[$row->id]);
                 $this->settle($row, $payment->collected_on->toDateString());
             }
         }
+        if ($fees->isPositive()) {
+            $payment->update(['gst_amount' => (string) $this->gstOfFees($payment->loan_id)]);
+        }
+    }
+
+    /**
+     * The GST inside the charges a payment took from instalments. Worked from all the charges paid so far
+     * (the rows already carry this payment), so the payments of a loan together hold exactly its GST.
+     */
+    private function gstOfFees(int $loanId): BigDecimal
+    {
+        $loan = Loan::findOrFail($loanId);
+        $terms = $loan->terms_snapshot;
+        if (self::money($terms['gst'])->isZero()) {
+            return self::money(0);
+        }
+        $paid = self::money($loan->installments()->sum('fee_paid'));
+        $share = BigDecimal::of($terms['gst'])->multipliedBy($paid)->dividedBy($terms['total_charges'], 0, RoundingMode::HALF_UP);
+        $before = $loan->payments()->where('payment_type', '!=', 'fee')->sum('gst_amount');
+
+        return $share->minus((string) $before)->toScale(2);
     }
 
     /** A reversal brings a closed loan back, with anything that was waived at closing. */

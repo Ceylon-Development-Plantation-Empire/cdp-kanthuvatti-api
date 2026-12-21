@@ -7,7 +7,7 @@ use Illuminate\Database\Eloquent\Model;
 class LoanPayment extends Model
 {
     protected $fillable = [
-        'loan_id', 'receipt_no', 'payment_type', 'amount', 'collected_on', 'payer_member_id', 'collection_sheet_line_id',
+        'loan_id', 'receipt_no', 'payment_type', 'amount', 'gst_amount', 'collected_on', 'payer_member_id', 'collection_sheet_line_id',
         'reversal_of_id', 'collected_by', 'entered_by', 'reason', 'idempotency_key',
     ];
 

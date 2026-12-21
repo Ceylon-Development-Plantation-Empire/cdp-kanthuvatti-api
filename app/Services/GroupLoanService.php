@@ -25,9 +25,7 @@ class GroupLoanService
 
         return DB::transaction(function () use ($data, $user, $group) {
             $branchId = $group->centre->branch_id;
-            ['plan' => $plan, 'snapshot' => $terms] = $this->loans->terms(
-                ['principal' => $data['amount_per_member']] + $data, $user, 'group', $branchId,
-            );
+            ['plan' => $plan, 'snapshot' => $terms] = $this->loans->terms(['principal' => $data['amount_per_member']] + $data, 'group');
             $groupLoan = GroupLoan::create([
                 'group_loan_no' => $this->numbers->next('group_loan', $branchId),
                 'member_group_id' => $group->id,

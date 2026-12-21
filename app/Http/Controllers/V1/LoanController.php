@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\V1;
 
+use Brick\Math\BigDecimal;
 use App\Exceptions\LoanTermsException;
 use App\Exceptions\RuleException;
 use App\Http\Controllers\Controller;
@@ -16,6 +17,7 @@ use App\Http\Requests\RescheduleLoanRequest;
 use App\Http\Requests\UpdateLoanRequest;
 use App\Models\ApprovalLevel;
 use App\Models\Loan;
+use App\Services\LoanCalculator;
 use App\Services\ApplicationHistory;
 use App\Services\CustomValues;
 use App\Services\LoanCycle;
@@ -120,7 +122,7 @@ class LoanController extends Controller implements HasMiddleware
     public function preview(PreviewLoanRequest $request, LoanService $loans)
     {
         try {
-            ['snapshot' => $snapshot] = $loans->terms($request->validated(), $request->user(), 'individual');
+            ['snapshot' => $snapshot] = $loans->terms($request->validated(), 'individual');
 
             return response()->json(['status' => 'success', 'message' => 'Loan calculated successfully', 'data' => $snapshot], 200);
         } catch (LoanTermsException $e) {
@@ -612,7 +614,15 @@ class LoanController extends Controller implements HasMiddleware
 
             // Before payout there are no instalments yet: the agreed terms are shown, without dates.
             $rows = $loan->installments()->get();
-            $data = ($rows->isEmpty() ? ['dated' => false, 'rows' => $loan->terms_snapshot['rows']] : ['dated' => true, 'rows' => $rows])
+            $dated = $rows->isNotEmpty();
+            $rows = $dated ? $rows->toArray() : $loan->terms_snapshot['rows'];
+            // Opening and closing principal and the rate slab of every week.
+            $running = app(LoanCalculator::class)->running($loan->terms_snapshot, array_map(
+                fn (array $row) => ['principal' => $row['principal_due'] ?? $row['principal'], 'stage_no' => $row['stage_no']], $rows,
+            ));
+            $rows = array_map(fn (array $row) => $row + ['instalment' => (string) BigDecimal::of((string) ($row['principal_due'] ?? $row['principal']))
+                ->plus((string) ($row['interest_due'] ?? $row['interest']))->toScale(2)], $rows);
+            $data = ['dated' => $dated, 'rows' => array_map(fn (array $row, array $more) => $more + $row, $rows, $running)]
                 + ['summary' => app(LoanSummary::class)->for($loan)];
 
             return response()->json(['status' => 'success', 'message' => 'Schedule retrieved successfully', 'data' => $data], 200);

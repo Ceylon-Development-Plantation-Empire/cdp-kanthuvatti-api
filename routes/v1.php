@@ -193,7 +193,11 @@ Route::middleware(['auth:api'])->prefix('v1')->group(function () {
     // Repayment Plans
     Route::prefix('repayment-plans')->group(function () {
         Route::get('list', [RepaymentPlanController::class, 'getRepaymentPlanList']);
-        Route::patch('{id}/toggle-status', [RepaymentPlanController::class, 'toggleStatus']);
+        Route::post('preview', [RepaymentPlanController::class, 'preview']);
+        Route::post('{id}/approve', [RepaymentPlanController::class, 'approve']);
+        Route::post('{id}/activate', [RepaymentPlanController::class, 'activate']);
+        Route::post('{id}/archive', [RepaymentPlanController::class, 'archive']);
+        Route::post('{id}/new-version', [RepaymentPlanController::class, 'newVersion']);
         Route::post('{id}/calculate', [RepaymentPlanController::class, 'calculate']);
         Route::get('{id}/document-types', [RepaymentPlanDocumentController::class, 'show']);
         Route::put('{id}/document-types', [RepaymentPlanDocumentController::class, 'sync']);

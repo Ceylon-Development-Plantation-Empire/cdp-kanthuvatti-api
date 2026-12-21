@@ -3,6 +3,7 @@
 namespace App\Support;
 
 use App\Models\MemberGroup;
+use App\Models\RepaymentPlan;
 use App\Models\Setting;
 
 /**
@@ -35,6 +36,12 @@ class Options
             'user_types' => self::USER_TYPES,
             'member_statuses' => Status::MEMBER,
             'loan_statuses' => Status::LOAN,
+            'plan_loan_types' => RepaymentPlan::LOAN_TYPES,
+            'plan_frequencies' => RepaymentPlan::FREQUENCIES,
+            'plan_statuses' => RepaymentPlan::STATUSES,
+            'rounding_units' => RepaymentPlan::ROUNDING_UNITS,
+            'fee_types' => RepaymentPlan::FEE_TYPES,
+            'gst_treatments' => RepaymentPlan::GST_TREATMENTS,
         ];
     }
 }

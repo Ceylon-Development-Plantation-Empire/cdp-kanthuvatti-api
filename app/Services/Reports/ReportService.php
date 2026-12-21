@@ -53,10 +53,18 @@ class ReportService
                 $terms = json_decode($row->terms_snapshot, true);
                 unset($row->terms_snapshot);
 
-                return (array) $row + ['fee' => $this->money($terms['fee']), 'net_disbursement' => $this->money($terms['net_disbursement'])];
+                $gst = $terms['gst'] ?? '0';
+
+                return (array) $row + [
+                    'fee' => $this->money($terms['fee']), 'gst' => $this->money($gst), 'total_charges' => $this->money($terms['total_charges'] ?? $terms['fee']),
+                    'net_disbursement' => $this->money($terms['net_disbursement']),
+                ];
             })->all();
 
-        return [['loan_no', 'member_no', 'member_name', 'centre', 'group', 'disbursed_on', 'principal', 'fee', 'net_disbursement'], $rows, ['principal', 'fee', 'net_disbursement']];
+        // The GST columns are only there when some loan in the report was charged GST.
+        [$rows, $charges] = $this->withoutEmptyGst($rows, ['fee', 'gst', 'total_charges'], ['fee']);
+
+        return [['loan_no', 'member_no', 'member_name', 'centre', 'group', 'disbursed_on', 'principal', ...$charges, 'net_disbursement'], $rows, ['principal', ...$charges, 'net_disbursement']];
     }
 
     /** What fell due in the period against what has been paid on it, and the money taken in the period. */
@@ -151,23 +159,41 @@ class ReportService
     /** Fees taken on their own (upfront or out of the payout) and the fee parts of instalments. */
     private function fees(ReportFilters $filters): array
     {
-        $columns = ['receipt_no', 'loan_no', 'member_no', 'member_name', 'centre', 'group', 'collected_on', 'source', 'amount'];
+        $columns = ['receipt_no', 'loan_no', 'member_no', 'member_name', 'centre', 'group', 'collected_on', 'source', 'charge', 'gst', 'amount'];
         $select = ['p.receipt_no', 'l.loan_no', 'm.member_no', 'm.name_ta as member_name', 'c.code as centre', 'g.code as group', 'p.collected_on'];
-        $grouped = ['p.id', 'p.receipt_no', 'l.loan_no', 'm.member_no', 'm.name_ta', 'c.code', 'g.code', 'p.collected_on'];
+        $grouped = ['p.id', 'p.gst_amount', 'p.receipt_no', 'l.loan_no', 'm.member_no', 'm.name_ta', 'c.code', 'g.code', 'p.collected_on'];
         $period = fn () => $this->ledger($filters)->whereBetween('p.collected_on', [$filters->from, $filters->to])->select($select);
 
         $charges = $period()->whereRaw("COALESCE(o.payment_type, p.payment_type) = 'fee'")
-            ->selectRaw("'charge' as source, p.amount as amount")->get();
+            ->selectRaw("'charge' as source, p.gst_amount as gst, p.amount as amount")->get();
         $parts = $period()->join('loan_payment_allocations as a', 'a.loan_payment_id', '=', 'p.id')->groupBy($grouped)
-            ->selectRaw("'instalment' as source, SUM(a.fee) as amount")->havingRaw('SUM(a.fee) != 0')->get();
+            ->selectRaw("'instalment' as source, p.gst_amount as gst, SUM(a.fee) as amount")->havingRaw('SUM(a.fee) != 0')->get();
         $rows = $charges->concat($parts)->sortBy([['collected_on', 'asc'], ['receipt_no', 'asc']])
             ->map(function (object $row) use ($columns) {
-                $values = ['amount' => $this->money($row->amount)] + (array) $row;
+                $values = [
+                    'charge' => $this->money(PaymentService::money($row->amount)->minus(PaymentService::money($row->gst))),
+                    'gst' => $this->money($row->gst), 'amount' => $this->money($row->amount),
+                ] + (array) $row;
 
                 return array_replace(array_flip($columns), $values);
             })->values()->all();
 
-        return [$columns, $rows, ['amount']];
+        [$rows, $charges] = $this->withoutEmptyGst($rows, ['charge', 'gst', 'amount'], ['amount']);
+
+        return [[...array_slice($columns, 0, -3), ...$charges], $rows, $charges];
+    }
+
+    /** @return array{array<int, array<string, mixed>>, list<string>} the rows and the money columns to show */
+    private function withoutEmptyGst(array $rows, array $with, array $without): array
+    {
+        foreach ($rows as $row) {
+            if (! PaymentService::money($row['gst'])->isZero()) {
+                return [$rows, $with];
+            }
+        }
+        $drop = array_flip(array_diff($with, $without));
+
+        return [array_map(fn (array $row) => array_diff_key($row, $drop), $rows), $without];
     }
 
     private function writeOffs(ReportFilters $filters): array
