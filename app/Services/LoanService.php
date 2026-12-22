@@ -49,6 +49,9 @@ class LoanService
             if ($member->hasOpenLoan()) {
                 throw new RuleException("Member {$member->member_no} already has an open loan.", 'member_id');
             }
+            $eligibility = app(LoanEligibility::class);
+            // The group row is locked for share: a group cannot be closed while this loan is being made.
+            $eligibility->assertGroupOpenForNewLoan($member->member_group_id);
             $branchId = $member->memberGroup->centre->branch_id;
 
             $loan = Loan::create($this->columns($data, $groupLoanId ? 'group' : 'individual') + [
@@ -64,6 +67,11 @@ class LoanService
             $this->witnesses($loan, $data['witnesses'] ?? []);
             $this->custom->save('loan', $loan, $data['custom_fields'] ?? null, $user->id);
             $this->event($loan, 'created', null, $user);
+            // A loan is made even when the member owes a written-off loan; it cannot be submitted until an exception is approved.
+            // Someone who holds the permission may approve it in the same request.
+            if (! empty($data['written_off_override']) || trim((string) ($data['written_off_override_reason'] ?? '')) !== '') {
+                $eligibility->grantLocked($loan, $user, $data['written_off_override_reason'] ?? null, true, $data['written_off_override_ref'] ?? (string) \Illuminate\Support\Str::uuid());
+            }
 
             return $loan;
         });
@@ -152,6 +160,7 @@ class LoanService
                 throw new RuleException("A {$loan->status} loan cannot be disbursed.");
             }
             app(LoanCycle::class)->requireActiveMember($loan->member);
+            app(LoanEligibility::class)->assertLoanMayProceed($loan);
             $terms = $loan->terms_snapshot;
 
             $fee = $loan->payments()->live()->where('payment_type', 'fee')->first();

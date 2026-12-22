@@ -15,7 +15,7 @@ class CreateDocumentTemplateRequest extends KitFormRequest
             'layout' => ['nullable', 'array'],
             'kind' => [Rule::requiredIf(! $this->filled('layout') && ! $this->filled('copy_from')), 'nullable', Rule::in(Catalog::KINDS)],
             'copy_from' => ['nullable', 'integer', 'exists:document_templates,id'],
-            'page_size' => ['nullable', Rule::in(Catalog::PAGE_SIZES)],
+            'page_size' => ['nullable', Rule::in(array_keys(Catalog::pageSizes()))],
             'orientation' => ['nullable', Rule::in(['P', 'L'])],
             'requires_signed_copy' => ['boolean'],
             'change_note' => ['nullable', 'string', 'max:500'],

@@ -18,7 +18,9 @@ class CreateLoanRequest extends KitFormRequest
             'principal' => [$required, 'decimal:0,2', new WholeRupees, 'gt:0', 'max:999999999999'],
             'loan_date' => [$required, 'date_format:Y-m-d'],
             'purpose' => [$required, 'string', 'max:500'],
-        ] + self::shared() + ['status' => ['prohibited']];
+        // The written-off exception is approved on its own endpoint once a loan exists, never by editing the loan.
+        ] + ($this->creating() ? [] : ['written_off_override' => ['prohibited'], 'written_off_override_reason' => ['prohibited']])
+            + self::shared() + ['status' => ['prohibited']];
     }
 
     /** The fields a single loan and a group loan ask for alike. */
@@ -29,6 +31,9 @@ class CreateLoanRequest extends KitFormRequest
             'interest_rate' => ['prohibited'],
             'fee_rate' => ['prohibited'],
             'rate_reason' => ['prohibited'],
+            // For someone who holds the override permission: approve the written-off exception together with the loan.
+            'written_off_override' => ['sometimes', 'boolean'],
+            'written_off_override_reason' => ['nullable', 'string', 'max:500'],
             'place' => ['nullable', 'string', 'max:150'],
             'witnesses' => ['nullable', 'array', 'max:20'], // loan.witnesses_min and _max are checked on submit
             'witnesses.*.name' => ['required', 'string', 'max:150'],

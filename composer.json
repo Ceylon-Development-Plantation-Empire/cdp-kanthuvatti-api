@@ -11,6 +11,7 @@
         "cdp/kanthuvatti-provider": "1.0.0",
         "dedoc/scramble": "^0.13.55",
         "intervention/image": "^4.4",
+        "khanamiryan/qrcode-detector-decoder": "^2.0",
         "laravel/framework": "^12.0",
         "laravel/horizon": "^5.52",
         "laravel/tinker": "^2.10.1",

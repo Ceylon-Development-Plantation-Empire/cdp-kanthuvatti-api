@@ -8,6 +8,9 @@ use Spatie\Permission\Models\Role;
 
 class PermissionsSeeder extends Seeder
 {
+    /** Permissions no role receives just because it exists. */
+    private const NOT_AUTOMATIC = ['Loan Written Off Override'];
+
     /**
      * Run the database seeds.
      */
@@ -151,6 +154,7 @@ class PermissionsSeeder extends Seeder
             ['name' => 'Group Loan Create', 'group_name' => 'Group Loan Management Permissions'],
             ['name' => 'Group Loan Delete', 'group_name' => 'Group Loan Management Permissions'],
             ['name' => 'Loan Rate Above Max', 'group_name' => 'Loan Management Permissions'],
+            ['name' => 'Loan Written Off Override', 'group_name' => 'Loan Management Permissions'],
             ['name' => 'Document Template Index', 'group_name' => 'Document Template Management Permissions'],
             ['name' => 'Document Template Create', 'group_name' => 'Document Template Management Permissions'],
             ['name' => 'Document Template Update', 'group_name' => 'Document Template Management Permissions'],
@@ -302,6 +306,10 @@ class PermissionsSeeder extends Seeder
         $role = Role::firstOrCreate(['guard_name' => 'api', 'name' => 'Super Admin']);
 
         $allPermissions = Permission::all();
+        // Not every permission: the written-off override goes only to the roles an administrator gives it to.
+        // Where Super Admin already holds it, it keeps it.
+        $held = $role->permissions->pluck('name');
+        $allPermissions = $allPermissions->filter(fn ($p) => ! in_array($p->name, self::NOT_AUTOMATIC, true) || $held->contains($p->name));
         $role->syncPermissions($allPermissions);
 
         // Kanthuvatti seeders. DatabaseSeeder is a kit file, so they are started here.

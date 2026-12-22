@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Exceptions\LockOrderRetry;
 use App\Exceptions\RuleException;
 use App\Models\Loan;
 use App\Models\LoanInstallment;
@@ -123,15 +124,49 @@ class PaymentService
     /** Undoes one payment with a mirror row. The original is never changed or removed. */
     public function reverse(LoanPayment $payment, string $reason, User $user, ?string $key = null): LoanPayment
     {
-        return DB::transaction(function () use ($payment, $reason, $user, $key) {
+        // Normally one pass. A pass is repeated, with a longer list of loans to lock first, only when an approval for a loan
+        // that was not on the list appeared meanwhile: the pass was rolled back whole, so nothing is done twice.
+        $lockedFirst = [];
+        for ($pass = 1; ; $pass++) {
+            try {
+                return $this->reverseOnce($payment, $reason, $user, $key, $lockedFirst);
+            } catch (LockOrderRetry $retry) {
+                // Inside someone else's transaction (a send-back) the locks of the earlier reversals are still held, so a second
+                // pass here would lock in the wrong order: it goes to the outermost transaction, which starts again whole.
+                if ($pass >= 3 || DB::transactionLevel() > 0) {
+                    throw $retry;
+                }
+                $lockedFirst = $retry->loanIds;
+            }
+        }
+    }
+
+    /** @param  list<int>  $alsoLockFirst  loans an earlier pass found it should have locked first */
+    private function reverseOnce(LoanPayment $payment, string $reason, User $user, ?string $key, array $alsoLockFirst): LoanPayment
+    {
+        // A deadlock victim is run again, up to three times, as a whole: its changes were rolled back. Only outermost.
+        return DB::transaction(function () use ($payment, $reason, $user, $key, $alsoLockFirst) {
+            // Lock order: the loans holding an approval against this loan first, then this loan (see LoanEligibility::loansApprovedAgainst).
+            $eligibility = app(LoanEligibility::class);
+            $lockedFirst = [];
+            if (Loan::whereKey($payment->loan_id)->value('status') === 'written_off') {
+                $lockedFirst = collect($eligibility->loansApprovedAgainst($payment->loan_id))->merge($alsoLockFirst)->unique()->sort()->values()->all();
+                $eligibility->lockLoansFirst($lockedFirst);
+            }
             $loan = Loan::lockForUpdate()->findOrFail($payment->loan_id);
+            // The reads above opened this transaction's snapshot before the lock was won, so what another transaction committed
+            // while this one waited would not be seen by a plain read. A locking read always sees the latest committed rows.
+            $reversedNow = LoanPayment::where('reversal_of_id', $payment->id)->lockForUpdate()->exists();
             // The same request sent twice returns the reversal the first one made.
-            if ($key && $same = LoanPayment::where('idempotency_key', $key)->first()) {
+            if ($key && $same = LoanPayment::where('idempotency_key', $key)->lockForUpdate()->first()) {
                 if ($same->reversal_of_id !== $payment->id) {
                     throw new RuleException('This key was used for another payment.', 'idempotency_key');
                 }
 
                 return $same->load('allocations');
+            }
+            if ($reversedNow) {
+                throw new RuleException('This payment has already been reversed.');
             }
             if ($why = $this->cannotReverse($payment, $loan)) {
                 throw new RuleException($why);
@@ -168,9 +203,13 @@ class PaymentService
             if ($loan->status === 'closed') {
                 $this->reopen($loan, $user, $reason);
             }
+            // The debt of a written-off loan went up: end the approvals made for less. Same transaction as this reversal.
+            if ($loan->status === 'written_off') {
+                $eligibility->invalidateAfterReversal($loan, $reversal, $user, $lockedFirst);
+            }
 
             return $reversal;
-        });
+        }, 3);
     }
 
     /** Why a payment cannot be reversed, or null when it can. The one rule behind the button and the endpoint. */

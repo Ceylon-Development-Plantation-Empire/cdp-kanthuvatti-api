@@ -15,6 +15,8 @@ use App\Http\Controllers\V1\DepartmentController;
 use App\Http\Controllers\V1\DepartmentDesignationController;
 use App\Http\Controllers\V1\DesignationController;
 use App\Http\Controllers\V1\DocumentController;
+use App\Http\Controllers\V1\ScanController;
+use App\Http\Controllers\V1\SignedScanController;
 use App\Http\Controllers\V1\DocumentTemplateController;
 use App\Http\Controllers\V1\DocumentTypeController;
 use App\Http\Controllers\V1\EmployeeHierarchyController;
@@ -303,6 +305,8 @@ Route::middleware(['auth:api'])->prefix('v1')->group(function () {
     // Loans
     Route::prefix('loans')->group(function () {
         Route::post('preview', [LoanController::class, 'preview']);
+        Route::get('eligibility', [LoanController::class, 'eligibility']);
+        Route::post('{id}/written-off-override', [LoanController::class, 'writtenOffOverride']);
         Route::get('{id}/documents', [LoanDocumentController::class, 'index']);
         Route::post('{id}/documents', [LoanDocumentController::class, 'store']);
         Route::post('{id}/submit', [LoanController::class, 'submit']);
@@ -359,6 +363,13 @@ Route::middleware(['auth:api'])->prefix('v1')->group(function () {
     Route::post('collection-sheets/{id}/forms', [DocumentController::class, 'printSheet']);
     Route::prefix('documents')->group(function () {
         Route::get('/', [DocumentController::class, 'index']);
+        // Scan to open, and signed scans matched by their codes.
+        // Not {token}: the sign-in library would read a route value of that name as the JWT.
+        Route::get('scan/{code}', [ScanController::class, 'show'])->middleware('throttle:document-scan');
+        Route::get('signed-scans', [SignedScanController::class, 'index']);
+        Route::post('signed-scans', [SignedScanController::class, 'store']);
+        Route::get('signed-scans/{id}/file', [SignedScanController::class, 'file'])->whereNumber('id');
+        Route::post('signed-scans/{id}/match', [SignedScanController::class, 'match'])->whereNumber('id');
         Route::get('{id}/download', [DocumentController::class, 'download']);
         Route::post('{id}/reprint', [DocumentController::class, 'reprint']);
         Route::get('{id}/signed-copy', [DocumentController::class, 'signedCopy']);
@@ -370,6 +381,7 @@ Route::middleware(['auth:api'])->prefix('v1')->group(function () {
     // Group Loans
     Route::prefix('group-loans')->group(function () {
         Route::post('preview', [GroupLoanController::class, 'preview']);
+        Route::post('{id}/written-off-override', [GroupLoanController::class, 'writtenOffOverride']);
         Route::post('{id}/submit', [GroupLoanController::class, 'submit']);
         Route::post('{id}/review', [GroupLoanController::class, 'review']);
         Route::post('{id}/approve', [GroupLoanController::class, 'approve']);

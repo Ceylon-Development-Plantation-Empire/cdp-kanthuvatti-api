@@ -120,6 +120,7 @@ class MemberGroupController extends Controller implements HasMiddleware
                 throw new RuleException('The group has members this policy does not allow.', 'gender_policy');
             }
             DB::transaction(function () use ($memberGroup, $data, $request, $custom) {
+                $memberGroup = MemberGroup::lockForUpdate()->findOrFail($memberGroup->id);
                 $memberGroup->update($data);
                 $custom->save('member_group', $memberGroup, $request->input('custom_fields'), $request->user()->id);
             });
@@ -177,11 +178,18 @@ class MemberGroupController extends Controller implements HasMiddleware
                 return response()->json(['status' => 'error', 'message' => 'Member group not found'], 404);
             }
 
-            $memberGroup->is_active = ! $memberGroup->is_active;
-            $memberGroup->save();
+            // A transaction, so the row lock taken when the group is closed lasts until the save is committed.
+            DB::transaction(function () use ($memberGroup) {
+                $locked = MemberGroup::lockForUpdate()->findOrFail($memberGroup->id);
+                $locked->is_active = ! $locked->is_active;
+                $locked->save();
+                $memberGroup->setRawAttributes($locked->getAttributes(), true);
+            });
             $this->logActivity('TOGGLE_STATUS', 'Member group', "Toggled member group status: {$memberGroup->code}");
 
             return response()->json(['status' => 'success', 'message' => 'Member group status updated successfully', 'data' => $memberGroup->only('id', 'is_active')], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
         } catch (\Throwable $th) {
             return response()->json([
                 'status' => 'error',

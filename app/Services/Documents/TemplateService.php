@@ -42,8 +42,7 @@ class TemplateService
     public function blank(string $size, string $orientation, string $title): array
     {
         $landscape = $orientation === 'L';
-        $width = ['A4' => 210, 'A5' => 148, 'A6' => 105, 'Legal' => 216, 'Letter' => 216][$size];
-        $height = ['A4' => 297, 'A5' => 210, 'A6' => 148, 'Legal' => 356, 'Letter' => 279][$size];
+        [$width, $height] = Catalog::pageSizes()[$size];
         $across = $landscape ? $height : $width;
 
         return [
@@ -60,15 +59,13 @@ class TemplateService
     /** A form is printed for a member, a loan or a collection sheet, and may only read what that record has. */
     public function requireFit(string $kind, array $layout): void
     {
-        $needs = LayoutSchema::owner($layout);
-        $fits = match ($kind) {
-            'member' => $needs === 'member',
-            'loan' => in_array($needs, ['member', 'loan'], true),
-            default => $needs === 'sheet',
-        };
-        if (! $fits) {
-            $what = ['member' => 'a member', 'loan' => 'a loan', 'sheet' => 'a collection sheet'];
-            throw new RuleException("This form is printed for {$what[$kind]}, but it shows details of {$what[$needs]}.", 'layout');
+        $fields = Catalog::sources();
+        foreach (LayoutSchema::used($layout) as $source) {
+            $kinds = FieldRegistry::ROWS[$source][0] ?? $fields[$source]['kinds'] ?? null;
+            if ($kinds !== null && ! in_array($kind, $kinds, true)) {
+                $what = ['member' => 'a member', 'loan' => 'a loan', 'sheet' => 'a collection sheet'];
+                throw new RuleException("This form is printed for {$what[$kind]}, which has no {$source}.", 'layout');
+            }
         }
     }
 

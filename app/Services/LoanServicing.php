@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Exceptions\LockOrderRetry;
 use App\Exceptions\RuleException;
 use App\Models\Loan;
 use App\Models\LoanInstallment;
@@ -63,12 +64,36 @@ class LoanServicing
 
     public function writeOff(Loan $loan, string $reason, User $user): Loan
     {
-        return DB::transaction(function () use ($loan, $reason, $user) {
+        // Normally one pass; repeated, with a longer list of loans to lock first, only if an approval appeared meanwhile.
+        $lockedFirst = [];
+        for ($pass = 1; ; $pass++) {
+            try {
+                return $this->writeOffOnce($loan, $reason, $user, $lockedFirst);
+            } catch (LockOrderRetry $retry) {
+                if ($pass >= 3) {
+                    throw $retry;
+                }
+                $lockedFirst = $retry->loanIds;
+            }
+        }
+    }
+
+    /** @param  list<int>  $alsoLockFirst */
+    private function writeOffOnce(Loan $loan, string $reason, User $user, array $alsoLockFirst): Loan
+    {
+        // A deadlock victim is run again, up to three times, as a whole. Only outermost.
+        return DB::transaction(function () use ($loan, $reason, $user, $alsoLockFirst) {
+            // Lock order: the member's pending loans that hold an approval first, then the loan being written off.
+            $eligibility = app(LoanEligibility::class);
+            $lockedFirst = collect($eligibility->loansApprovedForMember($loan->member_id, $loan->id))->merge($alsoLockFirst)->unique()->sort()->values()->all();
+            $eligibility->lockLoansFirst($lockedFirst);
             $loan = $this->running($loan, 'written off');
             $this->payments->move($loan, 'written_off', 'written_off', $user, $reason);
+            // New debt the member's pending loans were not approved for: end those approvals. Same transaction as the write-off.
+            $eligibility->invalidateAfterWriteOff($loan, $user, $lockedFirst);
 
             return $loan;
-        });
+        }, 3);
     }
 
     /**

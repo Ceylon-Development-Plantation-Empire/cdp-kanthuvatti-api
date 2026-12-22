@@ -12,6 +12,25 @@ class MemberGroup extends Model
 
     protected $casts = ['is_active' => 'boolean', 'formed_on' => 'date:Y-m-d', 'dissolved_on' => 'date:Y-m-d'];
 
+    /**
+     * Every save that closes a group goes through here: the toggle, the edit form and the import all use
+     * Eloquent. It takes the group's row lock itself, so the caller only has to be inside a transaction.
+     */
+    protected static function booted(): void
+    {
+        static::saving(function (self $group) {
+            if (! $group->exists) {
+                return;
+            }
+            $wasClosed = ! $group->getOriginal('is_active') || $group->getOriginal('dissolved_on') !== null;
+            if ($wasClosed || ! \App\Services\LoanEligibility::closed($group)) {
+                return;
+            }
+            self::whereKey($group->id)->lockForUpdate()->first(['id']);
+            app(\App\Services\LoanEligibility::class)->assertGroupMayClose($group);
+        });
+    }
+
     public function centre()
     {
         return $this->belongsTo(Centre::class);

@@ -426,15 +426,22 @@ class BulkImportService
         // Filter row data
         $filteredData = array_intersect_key($data, array_flip($allowedFields));
 
+        // In a transaction, so the lock a group takes when it is closed lasts until the row is saved.
+        \Illuminate\Support\Facades\DB::beginTransaction();
         try {
             $modelClass::updateOrCreate(
                 [$uniqueKeyField => $filteredData[$uniqueKeyField]],
                 $filteredData
             );
+            \Illuminate\Support\Facades\DB::commit();
         } catch (\Illuminate\Database\QueryException $e) {
+            \Illuminate\Support\Facades\DB::rollBack();
             if ($e->getCode() === '23000') {
                 throw new \Exception('Database foreign key integrity constraint violation. Please check that referenced parent IDs exist.');
             }
+            throw $e;
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\DB::rollBack();
             throw $e;
         }
     }
