@@ -19,9 +19,23 @@ class LayoutSchema
 
     private array $sources;
 
+    private array $palette;
+
+    private array $sizes;
+
+    private array $ranges;
+
     private function __construct()
     {
         $this->sources = array_keys(Catalog::sources());
+        $this->palette = array_keys(Catalog::palette());
+        $this->sizes = array_keys(Catalog::pageSizes());
+        $this->ranges = Catalog::ranges();
+    }
+
+    private function range(string $name): Closure
+    {
+        return $this->number(...$this->ranges[$name]);
     }
 
     /** @throws RuleException naming the first place that is wrong */
@@ -53,6 +67,24 @@ class LayoutSchema
             in_array('loan', $uses, true) => 'loan',
             default => 'member',
         };
+    }
+
+    /** Every data field and table row source a layout reads: bindings, tokens in text and conditions. @return list<string> */
+    public static function used(array $layout): array
+    {
+        $uses = [];
+        array_walk_recursive($layout, function ($value) use (&$uses) {
+            if (! is_string($value)) {
+                return;
+            }
+            if (isset(FieldRegistry::ROWS[$value])) {
+                $uses[] = $value;
+            }
+            preg_match_all('/(?<![\w.])(?:member|nominee|group|centre|branch|loan|plan|witness|date|sheet)\.[a-z0-9_]+(?:\.[a-z0-9_]+)?/', $value, $found);
+            array_push($uses, ...$found[0]);
+        });
+
+        return array_values(array_unique($uses));
     }
 
     private static function refuseFonts(mixed $value, string $path): void
@@ -89,17 +121,17 @@ class LayoutSchema
     private function pageRule(): Closure
     {
         return fn ($v, $p) => $this->object($v, $p, [
-            'size' => $this->in(Catalog::PAGE_SIZES),
+            'size' => $this->in($this->sizes),
             'orientation' => $this->in(['P', 'L']),
-            'margins' => fn ($m, $mp) => $this->object($m, $mp, array_fill_keys(['top', 'right', 'bottom', 'left'], $this->number(0, 60))),
+            'margins' => fn ($m, $mp) => $this->object($m, $mp, array_fill_keys(['top', 'right', 'bottom', 'left'], $this->range('margin'))),
         ], ['size', 'orientation', 'margins']);
     }
 
     private function styleRule(): Closure
     {
         return fn ($v, $p) => $this->object($v, $p, [
-            'base_size' => $this->number(7, 16), 'line_height' => $this->number(1, 2.5),
-            'border_width' => $this->number(0, 2), 'border_color' => $this->in(array_keys(Catalog::PALETTE)),
+            'base_size' => $this->range('base_size'), 'line_height' => $this->range('line_height'),
+            'border_width' => $this->range('border_width'), 'border_color' => $this->in($this->palette),
         ]);
     }
 
@@ -107,7 +139,7 @@ class LayoutSchema
     private function elements(mixed $elements, string $path): void
     {
         $this->list($elements, $path, 1, 300, function ($element, $p) {
-            if (! is_array($element) || ! in_array($element['type'] ?? null, Catalog::ELEMENTS, true)) {
+            if (! is_array($element) || ! isset(Catalog::ELEMENTS[$element['type'] ?? ''])) {
                 $this->fail($p.'.type', 'This is not an element type.');
             }
             [$rules, $required] = $this->elementRules($element['type']);
@@ -126,15 +158,28 @@ class LayoutSchema
     private function placement(): array
     {
         return [
-            'id' => $this->pattern('/^[A-Za-z0-9_-]{1,40}$/'), 'type' => $this->in(Catalog::ELEMENTS),
-            'x' => $this->number(0, 600), 'y' => $this->number(0, 600), 'w' => $this->number(0, 600), 'h' => $this->number(0, 600),
+            'id' => $this->pattern('/^[A-Za-z0-9_-]{1,40}$/'), 'type' => $this->in(array_keys(Catalog::ELEMENTS)),
+            'x' => $this->range('position'), 'y' => $this->range('position'), 'w' => $this->range('position'), 'h' => $this->range('position'),
             'rotation' => $this->in([0]),
-            'size' => $this->number(6, 72), 'bold' => $this->boolean(), 'italic' => $this->boolean(), 'underline' => $this->boolean(),
+            'size' => $this->range('size'), 'bold' => $this->boolean(), 'italic' => $this->boolean(), 'underline' => $this->boolean(),
             'align' => $this->in(['left', 'center', 'right', 'justify']), 'valign' => $this->in(['top', 'middle', 'bottom']),
-            'color' => $this->in(array_keys(Catalog::PALETTE)), 'fill' => $this->in(array_keys(Catalog::PALETTE)),
-            'border' => $this->boolean(), 'border_width' => $this->number(0, 2), 'padding' => $this->number(0, 20),
-            'line_height' => $this->number(1, 2.5),
+            'color' => $this->in($this->palette), 'fill' => $this->in($this->palette),
+            'border' => $this->boolean(), 'border_width' => $this->range('border_width'), 'padding' => $this->range('padding'),
+            'line_height' => $this->range('line_height'),
+            'show_if' => fn ($v, $p) => $this->condition($v, $p),
         ];
+    }
+
+    /** "Show only if": one field, one test, one value. There are no formulas. */
+    private function condition(mixed $condition, string $path): void
+    {
+        $this->object($condition, $path, [
+            'field' => $this->source(), 'operator' => $this->in(Catalog::OPERATORS),
+            'value' => fn ($v, $p) => $v === null ? null : $this->string(200)($v, $p),
+        ], ['field', 'operator']);
+        if (in_array($condition['operator'], ['equals', 'not_equals'], true) && ! array_key_exists('value', $condition)) {
+            $this->fail("{$path}.value", 'This is required.');
+        }
     }
 
     /** @return array{0: array<string, Closure>, 1: list<string>} */
@@ -144,16 +189,16 @@ class LayoutSchema
             'text' => [['text' => $this->words(5000)], ['text']],
             'field' => [['source' => $this->source()], ['source']],
             'rect', 'line', 'qr' => [[], []],
-            'photo' => [['source' => $this->in(array_keys(Catalog::PHOTOS))], ['source']],
+            'photo' => [['source' => $this->in(FieldRegistry::PHOTOS)], ['source']],
             'signature' => [['label' => $this->words(), 'source' => $this->source()], ['label']],
             'image' => [['asset' => fn ($v, $p) => $v === 'default' ? null : $this->asset($v, $p)], ['asset']],
             'table' => [[
-                'rows' => fn ($v, $p) => is_string($v) ? $this->in(array_keys(Catalog::ROWS))($v, $p) : $this->integer(1, 200)($v, $p),
-                'row_height' => $this->number(3, 80),
-                'row_heights' => fn ($v, $p) => $this->list($v, $p, 1, 200, fn ($n, $np) => $this->number(3, 80)($n, $np)),
-                'from_row' => $this->integer(1, 5000), 'header_fill' => $this->in(array_keys(Catalog::PALETTE)),
+                'rows' => fn ($v, $p) => is_string($v) ? $this->in(array_keys(FieldRegistry::ROWS))($v, $p) : $this->integer(...$this->ranges['table_rows'])($v, $p),
+                'row_height' => $this->range('row_height'),
+                'row_heights' => fn ($v, $p) => $this->list($v, $p, $this->ranges['table_rows'][0], $this->ranges['table_rows'][1], fn ($n, $np) => $this->range('row_height')($n, $np)),
+                'from_row' => $this->integer(1, 5000), 'header_fill' => $this->in($this->palette),
                 'show_header' => $this->boolean(), 'borders' => $this->in(['all', 'outer', 'none']),
-                'columns' => fn ($v, $p) => $this->list($v, $p, 1, 12, fn ($c, $cp) => $this->object($c, $cp, [
+                'columns' => fn ($v, $p) => $this->list($v, $p, $this->ranges['table_columns'][0], $this->ranges['table_columns'][1], fn ($c, $cp) => $this->object($c, $cp, [
                     'header' => $this->words(), 'source' => $this->string(80), 'write_in' => $this->boolean(),
                     'width' => $this->number(5, 400), 'align' => $this->in(['left', 'center', 'right']),
                 ], ['width'])),
@@ -174,8 +219,8 @@ class LayoutSchema
             }
             $this->object($cell, "{$path}.{$key}", [
                 'text' => $this->words(), 'source' => $this->source(), 'bold' => $this->boolean(),
-                'align' => $this->in(['left', 'center', 'right']), 'size' => $this->number(6, 72),
-                'fill' => $this->in(array_keys(Catalog::PALETTE)),
+                'align' => $this->in(['left', 'center', 'right']), 'size' => $this->range('size'),
+                'fill' => $this->in($this->palette),
             ]);
             if (isset($cell['text'], $cell['source'])) {
                 $this->fail("{$path}.{$key}", 'A cell has either text or a source.');
@@ -192,7 +237,7 @@ class LayoutSchema
             if ($source === null) {
                 continue;
             }
-            $allowed = is_string($rows) ? array_map(fn ($key) => "{$rows}.{$key}", array_keys(Catalog::ROWS[$rows])) : [];
+            $allowed = is_string($rows) ? array_map(fn ($key) => "{$rows}.{$key}", FieldRegistry::ROWS[$rows][1]) : [];
             if (! in_array($source, $allowed, true)) {
                 $this->fail("{$path}.columns.{$i}.source", "{$source} is not a column of these rows.");
             }
@@ -222,7 +267,7 @@ class LayoutSchema
         $checks = [
             'id' => $this->pattern('/^[A-Za-z0-9_-]{1,40}$/'), 'type' => $this->in(Catalog::BLOCKS), 'title' => $this->words(),
             'size' => $this->number(6, 30), 'bold' => $this->boolean(), 'italic' => $this->boolean(), 'underline' => $this->boolean(),
-            'align' => $this->in(['left', 'center', 'right', 'justify']), 'color' => $this->in(array_keys(Catalog::PALETTE)),
+            'align' => $this->in(['left', 'center', 'right', 'justify']), 'color' => $this->in($this->palette),
             'border' => $this->boolean(), 'space_before' => $this->number(0, 60), 'line_height' => $this->number(1, 2.5),
         ];
 
@@ -233,7 +278,7 @@ class LayoutSchema
     private function rules(string $type): array
     {
         $photos = fn ($v, $p) => $this->list($v, $p, 1, 4, fn ($slot, $sp) => $this->object($slot, $sp, [
-            'source' => $this->in(array_keys(Catalog::PHOTOS)), 'width' => $this->number(10, 80), 'height' => $this->number(10, 100),
+            'source' => $this->in(FieldRegistry::PHOTOS), 'width' => $this->number(10, 80), 'height' => $this->number(10, 100),
         ], ['source']));
         $labelled = fn (array $extra, array $required) => fn ($v, $p) => $this->list($v, $p, 0, 40, fn ($item, $ip) => $this->object($item, $ip, $extra + [
             'label' => $this->words(), 'source' => $this->source(),
@@ -256,7 +301,7 @@ class LayoutSchema
             'photo_box' => [['slots' => $photos], ['slots']],
             'text' => [['text' => $this->words(5000)], ['text']],
             'table' => [[
-                'rows' => fn ($v, $p) => is_string($v) ? $this->in(array_keys(Catalog::ROWS))($v, $p) : $this->integer(1, 200)($v, $p),
+                'rows' => fn ($v, $p) => is_string($v) ? $this->in(array_keys(FieldRegistry::ROWS))($v, $p) : $this->integer(1, 200)($v, $p),
                 'split' => $this->integer(1, 3), 'rows_per_column' => $this->integer(5, 60),
                 'columns' => fn ($v, $p) => $this->list($v, $p, 1, 12, fn ($c, $cp) => $this->object($c, $cp, [
                     'header' => $this->words(), 'source' => $this->string(80), 'write_in' => $this->boolean(),
@@ -284,7 +329,7 @@ class LayoutSchema
             if (($source !== null) === $written) {
                 $this->fail("{$path}.columns.{$i}", 'A column has either a source or write_in.');
             }
-            $allowed = is_string($rows) ? array_map(fn ($key) => "{$rows}.{$key}", array_keys(Catalog::ROWS[$rows])) : [];
+            $allowed = is_string($rows) ? array_map(fn ($key) => "{$rows}.{$key}", FieldRegistry::ROWS[$rows][1]) : [];
             if ($source !== null && ! in_array($source, $allowed, true)) {
                 $this->fail("{$path}.columns.{$i}.source", "{$source} is not a column of these rows.");
             }

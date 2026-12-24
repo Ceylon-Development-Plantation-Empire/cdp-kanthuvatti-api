@@ -80,7 +80,7 @@ class Loan extends Model
     }
 
     protected $casts = [
-        'principal' => 'decimal:2', 'interest_rate' => 'decimal:4',
+        'principal' => 'decimal:2', 'interest_rate' => 'decimal:6',
         'fee_rate' => 'decimal:6', 'loan_date' => 'date:Y-m-d', 'scaling_factor' => 'decimal:8', 'rounding_unit' => 'decimal:2',
         'base_fee' => 'decimal:2', 'gst_rate' => 'decimal:2', 'gst_amount' => 'decimal:2', 'total_fee' => 'decimal:2',
         'net_disbursement' => 'decimal:2', 'total_interest' => 'decimal:2', 'total_repayment' => 'decimal:2', 'total_customer_cost' => 'decimal:2',

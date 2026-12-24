@@ -5,19 +5,19 @@ namespace App\Services\Documents;
 use App\Models\ApprovalLevel;
 use App\Models\Centre;
 use App\Models\CollectionSheet;
-use App\Models\CustomField;
 use App\Models\Loan;
 use App\Models\Member;
 use App\Models\MemberGroup;
 use App\Models\Territory;
+use App\Services\LoanCalculator;
 use App\Services\Backdate;
 use App\Services\CollectionSheetService;
 use App\Services\CustomValues;
-use App\Services\LoanCalculator;
 use App\Services\PaymentService;
 use App\Support\AmountInWords;
 use Brick\Math\BigDecimal;
 use Carbon\Carbon;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Storage;
 use NumberFormatter;
 
@@ -43,17 +43,17 @@ class DocumentData
         };
     }
 
-    /** Made-up values for previews, so no real person is on a draft. */
+    /** Made-up values for previews, so no real person is on a draft. There is no record, so no condition is tested. */
     public function sample(string $locale): array
     {
         $values = [];
-        foreach (Catalog::sources() as $source => $label) {
-            $values[$source] = '['.$label[$locale].']';
+        foreach (Catalog::sources() as $source => $field) {
+            $values[$source] = '['.$field[$locale].']';
         }
         $rows = [];
-        foreach (Catalog::ROWS as $kind => $columns) {
+        foreach (FieldRegistry::ROWS as $kind => [, $columns]) {
             for ($i = 1; $i <= config('documents.sample_rows'); $i++) {
-                $rows[$kind][] = array_merge(array_map(fn () => $locale === 'ta' ? 'மாதிரி' : 'Sample', $columns), ['installment_no' => (string) $i]);
+                $rows[$kind][] = array_merge(array_fill_keys($columns, __('designer.sample', [], $locale)), ['installment_no' => (string) $i]);
             }
         }
 
@@ -64,43 +64,59 @@ class DocumentData
     {
         $member->loadMissing('memberGroup.centre.branch');
         $group = $member->memberGroup;
-        $pick = fn (?string $ta, ?string $en) => (string) ($locale === 'ta' ? ($ta ?: $en) : ($en ?: $ta));
-        $district = Territory::find($member->territory_id);
-        while ($district && $district->level !== 'district') {
-            $district = $district->parent;
-        }
-
-        $values = [
-            'member.name' => $pick($member->name_ta, $member->name_en),
-            'member.number' => (string) $member->member_no,
-            'member.husband_name' => $pick($member->husband_name_ta, $member->husband_name_en),
-            'member.address' => trim($member->address.($member->pincode ? " - {$member->pincode}" : '')),
-            'member.district' => $pick($district?->name_ta, $district?->name_en),
-            'member.mobile1' => (string) $member->mobile1,
-            'member.mobile2' => (string) $member->mobile2,
-            'member.joined_on' => $this->date($member->joined_group_on),
-            'member.date_of_birth' => $this->date($member->date_of_birth),
-            'member.occupation' => (string) $member->occupation,
-            'member.aadhaar_masked' => (string) $member->aadhaar_masked,
-            'member.pan_masked' => (string) $member->pan_masked,
-            'member.bank_name' => (string) $member->bank_name,
-            'member.bank_account_masked' => (string) $member->bank_account_masked,
-            'nominee.name' => $pick($member->nominee_name_ta, $member->nominee_name_en),
-            'nominee.relationship' => (string) $member->nominee_relationship,
-            'nominee.mobile' => (string) $member->nominee_mobile,
-            'nominee.address' => (string) $member->nominee_address,
-            'date.today' => $this->date(Backdate::today()),
-        ] + $this->place($group, $group?->centre, $locale) + $this->customValues('member', $member, $locale);
+        $context = $this->merge($this->memberContext($member), $this->placeContext($group, $group?->centre));
 
         $photos = [];
-        foreach (array_keys(Catalog::PHOTOS) as $slug) {
+        foreach (FieldRegistry::PHOTOS as $slug) {
             // The latest verified picture; anything else leaves a box to paste one into.
             $file = $member->documents()->where('status', 'verified')->where('mime_type', 'like', 'image/%')
                 ->whereHas('documentType', fn ($q) => $q->where('slug', $slug))->orderByDesc('version')->first();
             $photos[$slug] = $file && Storage::disk('private')->exists($file->file_path) ? Storage::disk('private')->path($file->file_path) : null;
         }
 
-        return ['values' => $values, 'rows' => [], 'approvers' => $this->approvers(), 'photos' => $photos, 'branch_id' => $group?->centre?->branch_id];
+        return $this->fields('member', $context, $locale, $group?->centre?->branch_id)
+            + ['rows' => [], 'approvers' => $this->approvers(), 'photos' => $photos, 'branch_id' => $group?->centre?->branch_id];
+    }
+
+    private function memberContext(Member $member): array
+    {
+        $district = Territory::find($member->territory_id);
+        while ($district && $district->level !== 'district') {
+            $district = $district->parent;
+        }
+
+        return [
+            'member' => $member,
+            'district' => $district,
+            'computed' => [
+                'address' => trim($member->address.($member->pincode ? " - {$member->pincode}" : '')),
+                'today' => Backdate::today(),
+            ],
+            'custom' => ['member' => $this->customValues($member)],
+        ];
+    }
+
+    private function placeContext(?MemberGroup $group, ?Centre $centre): array
+    {
+        return [
+            'group' => $group,
+            'centre' => $centre,
+            'leader' => $centre?->memberships()->where('role', 'centre_leader')->whereNull('to_date')->with('member')->first()?->member,
+            'custom' => [
+                'group' => $group ? $this->customValues($group) : [],
+                'centre' => $centre ? $this->customValues($centre) : [],
+            ],
+        ];
+    }
+
+    /** Two parts of a context; `computed` and `custom` hold entries from both. */
+    private function merge(array $first, array $second): array
+    {
+        foreach (['computed', 'custom'] as $key) {
+            $second[$key] = ($second[$key] ?? []) + ($first[$key] ?? []);
+        }
+
+        return $second + $first;
     }
 
     private function loan(Loan $loan, string $locale): array
@@ -112,34 +128,33 @@ class DocumentData
         $disbursed = $loan->events()->where('event', 'disbursed')->first()?->effective_on;
         $period = ['weekly' => 'weeks', 'fortnightly' => 'fortnights', 'monthly' => 'months'][$terms['plan']['frequency']];
 
+        // The group and centre of the loan, which stay even if the member later moves.
+        $context = $this->merge($this->merge($this->memberContext($loan->member), $this->placeContext($loan->memberGroup, $loan->memberGroup->centre)), [
+            'loan' => $loan,
+            'plan' => $loan->plan,
+            'terms' => $terms,
+            'signers' => $this->signers($loan),
+            'computed' => [
+                'loan_date' => $disbursed ?? $loan->loan_date,
+                'end_date' => $installments->last()?->due_date,
+                'term' => count($terms['rows']).' '.__("application.{$period}", [], $locale),
+            ],
+            'custom' => ['loan' => $this->customValues($loan)],
+        ]);
         // What the rows of the schedule add up to, so the paper can be reconciled with the agreed totals.
         $source = $installments->isNotEmpty() ? $installments->map(fn ($r) => [$r->principal_due, $r->interest_due]) : collect($terms['rows'])->map(fn (array $r) => [$r['principal'], $r['interest']]);
         $sum = fn (int $i) => $source->reduce(fn (BigDecimal $total, array $r) => $total->plus((string) $r[$i]), BigDecimal::zero());
-        // The group and centre of the loan, which stay even if the member later moves.
-        $data['values'] = [
-            'loan.no' => $loan->loan_no,
-            'loan.date' => $this->date($disbursed ?? $loan->loan_date),
-            'loan.end_date' => $this->date($installments->last()?->due_date),
-            'loan.amount' => __('application.rupees', [], $locale).' '.$this->money($loan->principal, 0).'/-',
-            'loan.amount_words' => AmountInWords::wording((string) $loan->principal, $locale, $loan->branch_id),
-            'loan.term' => count($terms['rows']).' '.__("application.{$period}", [], $locale),
-            'loan.purpose' => (string) $loan->purpose,
-            'loan.place' => (string) $loan->place,
-            'loan.interest_rate' => $terms['interest_rate'].'%',
-            'loan.total_interest' => $this->money($terms['total_interest']),
-            'loan.total_payable' => $this->money($terms['total_repayment']),
-            'loan.fee' => $this->money($terms['fee']),
-            'loan.net_disbursement' => $this->money($terms['net_disbursement']),
-            'loan.schedule_principal' => $this->money((string) $sum(0)),
-            'loan.schedule_interest' => $this->money((string) $sum(1)),
-            'loan.schedule_total' => $this->money((string) $sum(0)->plus($sum(1))),
-            'loan.stage_summary' => collect($terms['stages'] ?? [])->values()->map(fn (array $s, int $i) => ($i + 1).') '.$s['from'].'–'.$s['to']
+        $context['computed'] += [
+            'schedule_principal' => (string) $sum(0), 'schedule_interest' => (string) $sum(1), 'schedule_total' => (string) $sum(0)->plus($sum(1)),
+            'stage_summary' => collect($terms['stages'] ?? [])->values()->map(fn (array $s, int $i) => ($i + 1).') '.$s['from'].'–'.$s['to']
                 .' : '.$this->money($s['principal']).' + '.$this->money($s['interest']))->implode('    '),
-            'plan.code' => $loan->plan->code,
-            'plan.name' => (string) $loan->plan->name,
-            'witness.1' => (string) $loan->witnesses->get(0)?->name,
-            'witness.2' => (string) $loan->witnesses->get(1)?->name,
-        ] + $this->signers($loan) + $this->place($loan->memberGroup, $loan->memberGroup->centre, $locale) + $this->customValues('loan', $loan, $locale) + $data['values'];
+        ];
+        $data = $this->fields('loan', $context, $locale, $loan->branch_id) + $data;
+        if ((float) $terms['gst'] === 0.0) {
+            foreach (['loan.gst', 'loan.gst_rate'] as $key) {
+                $data['values'][$key] = '';
+            }
+        }
         $data['branch_id'] = $loan->branch_id;
 
         // Before payout there are no dates yet: the agreed amounts are printed with the date left open.
@@ -173,14 +188,12 @@ class DocumentData
         $lines = $sheet->lines;
         $groups = MemberGroup::whereIn('id', $lines->pluck('member_group_id'))->pluck('code', 'id');
         $expected = $lines->reduce(fn ($sum, $line) => $sum->plus($line->expected_amount), PaymentService::money(0));
+        $context = $this->merge($this->placeContext(null, $sheet->centre), [
+            'sheet' => $sheet,
+            'computed' => ['expected' => (string) $expected, 'today' => Backdate::today()],
+        ]);
 
-        return [
-            'values' => [
-                'sheet.no' => $sheet->sheet_no,
-                'sheet.date' => $this->date($sheet->collection_date),
-                'sheet.expected' => $this->money((string) $expected),
-                'date.today' => $this->date(Backdate::today()),
-            ] + $this->place(null, $sheet->centre, $locale),
+        return $this->fields('sheet', $context, $locale, $sheet->centre->branch_id) + [
             'rows' => ['collection_lines' => $lines->map(fn ($line) => [
                 'group' => (string) ($groups[$line->member_group_id] ?? ''), 'member_no' => $line->member_no, 'member_name' => $line->name_ta,
                 'loan_no' => $line->loan_no, 'installment_no' => (string) $line->installment_no, 'expected' => $this->money($line->expected_amount),
@@ -191,37 +204,75 @@ class DocumentData
         ];
     }
 
-    private function place(?MemberGroup $group, ?Centre $centre, string $locale): array
+    /**
+     * Every field of the registry this kind of record has: `values` as they read on paper, `raw` as they
+     * are stored, which is what "show only if" compares.
+     *
+     * @return array{values: array<string, string>, raw: array<string, string>}
+     */
+    private function fields(string $kind, array $context, string $locale, ?int $branchId): array
     {
-        $leader = $centre?->memberships()->where('role', 'centre_leader')->whereNull('to_date')->with('member')->first()?->member;
+        $values = $raw = [];
+        foreach (FieldRegistry::all() as $key => $field) {
+            if ($field['path'] === null || ! in_array($kind, $field['kinds'], true)) {
+                continue;
+            }
+            $found = $this->read($context, $field['path'], $locale);
+            // A step nobody has taken yet names nobody.
+            if ($found === null && str_starts_with($field['path'], 'signers.')) {
+                continue;
+            }
+            if ($field['format'] === 'custom') {
+                [$values[$key], $raw[$key]] = $this->answer($found, $field['options'] ?? [], $locale);
 
-        return [
-            'group.code' => (string) $group?->code,
-            'group.name' => (string) $group?->name,
-            'centre.code' => (string) $centre?->code,
-            'centre.name' => (string) $centre?->name,
-            'centre.leader_name' => (string) ($locale === 'ta' ? ($leader?->name_ta ?: $leader?->name_en) : ($leader?->name_en ?: $leader?->name_ta)),
-            'branch.name' => (string) $centre?->branch?->name,
-        ] + ($group ? $this->customValues('member_group', $group, $locale) : []) + ($centre ? $this->customValues('centre', $centre, $locale) : []);
-    }
-
-    /** Answers as they read on paper. */
-    private function customValues(string $appliesTo, $owner, string $locale): array
-    {
-        $prefix = $appliesTo === 'member_group' ? 'group' : $appliesTo;
-        $fields = CustomField::where('applies_to', $appliesTo)->get()->keyBy('code');
-        $values = [];
-        foreach ((array) $this->custom->present($owner) as $code => $answer) {
-            $value = $answer['value'];
-            $values["{$prefix}.custom.{$code}"] = match ($answer['type']) {
-                'yes_no' => $value ? ($locale === 'ta' ? 'ஆம்' : 'Yes') : ($locale === 'ta' ? 'இல்லை' : 'No'),
-                'date' => $this->date($value),
-                'select' => (string) (collect($fields[$code]->options)->firstWhere('value', $value)["label_{$locale}"] ?? $value),
-                default => (string) $value,
+                continue;
+            }
+            $raw[$key] = $field['format'] === 'date' && $found ? Carbon::parse($found)->format('Y-m-d') : (string) $found;
+            $values[$key] = $raw[$key] === '' ? '' : match ($field['format']) {
+                'date' => $this->date($found),
+                'money' => $this->money($found),
+                'rupees' => __('application.rupees', [], $locale).' '.$this->money($found, 0).'/-',
+                'words' => AmountInWords::wording((string) $found, $locale, $branchId),
+                'percent' => $found.'%',
+                'choice' => FieldRegistry::choice((string) $found)[$locale],
+                default => (string) $found,
             };
         }
 
-        return $values;
+        return ['values' => $values, 'raw' => $raw];
+    }
+
+    private function read(array $context, string $path, string $locale): mixed
+    {
+        if (! str_contains($path, '{locale}')) {
+            return data_get($context, $path);
+        }
+        $other = $locale === 'ta' ? 'en' : 'ta';
+
+        return data_get($context, str_replace('{locale}', $locale, $path)) ?: data_get($context, str_replace('{locale}', $other, $path));
+    }
+
+    /** @return array{0: string, 1: string} a custom answer as printed and as stored */
+    private function answer(?array $answer, array $options, string $locale): array
+    {
+        $value = $answer['value'] ?? null;
+        if ($value === null || $value === '') {
+            return ['', ''];
+        }
+        $stored = $answer['type'] === 'yes_no' ? ($value ? '1' : '0') : (string) $value;
+        $printed = match ($answer['type']) {
+            'date' => $this->date($value),
+            'yes_no', 'select' => collect($options)->firstWhere('value', $stored)[$locale] ?? $stored,
+            default => $stored,
+        };
+
+        return [(string) $printed, $stored];
+    }
+
+    /** @return array<string, array{type: string, value: mixed}> code => answer */
+    private function customValues(Model $owner): array
+    {
+        return (array) $this->custom->present($owner);
     }
 
     /** @return list<string> */
@@ -251,12 +302,12 @@ class DocumentData
         $events = $loan->events()->whereIn('event', ['reviewed', 'approved', 'disbursed'])->with('user')->reorder('id')->get();
         $review = $events->where('event', 'reviewed')->last();
         $values = [
-            'loan.reviewer_name' => (string) $review?->user?->name,
-            'loan.disburser_name' => (string) $events->where('event', 'disbursed')->last()?->user?->name,
+            'reviewer' => (string) $review?->user?->name,
+            'disburser' => (string) $events->where('event', 'disbursed')->last()?->user?->name,
         ];
         // Approvals before the latest review belong to an earlier round.
         foreach ($events->where('event', 'approved')->where('id', '>', $review?->id ?? 0) as $approval) {
-            $values["loan.approver_{$approval->level_no}_name"] = (string) $approval->user?->name;
+            $values["approver_{$approval->level_no}"] = (string) $approval->user?->name;
         }
 
         return $values;

@@ -14,6 +14,7 @@ use App\Support\Status;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 
 /** Printing: a number, a PDF stored once, and the record of which template and data made it. */
 class DocumentPrinter
@@ -37,12 +38,13 @@ class DocumentPrinter
             $data = $this->data->for($owner, $locale);
             $number = $this->numbers->next('document', $data['branch_id']);
             $now = Carbon::now('Asia/Kolkata');
-            $pdf = $this->renderer->pdf($template->layout, $data, $locale, $number, $now->format('d-m-Y H:i'), $template->name);
+            $token = Str::random(32);
+            $pdf = $this->renderer->pdf($template->layout, $data, $locale, $number, $now->format('d-m-Y H:i'), $template->name, ScanCode::url($token));
             $path = 'uploads/documents/'.$now->format('Y/m').'/'.self::fileName($number).'.pdf';
             Storage::disk('private')->put($path, $pdf->bytes);
 
             return GeneratedDocument::create([
-                'document_no' => $number, 'document_template_id' => $template->id, 'locale' => $locale,
+                'document_no' => $number, 'scan_token' => $token, 'document_template_id' => $template->id, 'locale' => $locale,
                 match (true) {
                     $owner instanceof Loan => 'loan_id',
                     $owner instanceof Member => 'member_id',

@@ -11,7 +11,7 @@ class GroupLoan extends Model
         'fee_rate', 'loan_date', 'purpose', 'place', 'created_by',
     ];
 
-    protected $casts = ['amount_per_member' => 'decimal:2', 'interest_rate' => 'decimal:4', 'fee_rate' => 'decimal:6', 'loan_date' => 'date:Y-m-d'];
+    protected $casts = ['amount_per_member' => 'decimal:2', 'interest_rate' => 'decimal:6', 'fee_rate' => 'decimal:6', 'loan_date' => 'date:Y-m-d'];
 
     public function loans()
     {

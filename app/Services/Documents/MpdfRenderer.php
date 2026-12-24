@@ -20,7 +20,9 @@ class MpdfRenderer
 
         $mpdf = new Mpdf([
             'mode' => 'utf-8',
-            'format' => $page['orientation'] === 'L' ? "{$page['size']}-L" : $page['size'],
+            // The paper's size comes from the setting, so a size a company adds prints as well.
+            'format' => Catalog::pageSizes()[$page['size']] ?? Catalog::pageSizes()['A4'],
+            'orientation' => $page['orientation'],
             'margin_top' => $margins['top'],
             'margin_bottom' => $margins['bottom'],
             'margin_left' => $margins['left'],
@@ -56,7 +58,7 @@ class MpdfRenderer
             // The number and its code let a scanned form be matched to the record it came from.
             $mpdf->SetHTMLHeader(
                 '<table width="100%" style="font-size: 7pt; border-collapse: collapse;"><tr><td style="vertical-align: middle;">'.e($documentNo).'</td>'
-                .'<td align="right"><barcode code="'.e($documentNo).'" type="QR" size="0.5" error="M" /></td></tr></table>'
+                .'<td align="right"><barcode code="'.e($page['scan_code'] ?? $documentNo).'" type="QR" size="0.5" error="M" /></td></tr></table>'
             );
             $mpdf->SetHTMLFooter(
                 '<table width="100%" style="font-size: 7pt; border-collapse: collapse;"><tr><td>'.e($documentNo).' · '.e($printedAt).'</td>'

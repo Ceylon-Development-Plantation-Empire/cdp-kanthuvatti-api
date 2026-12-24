@@ -207,10 +207,10 @@ class MemberController extends Controller implements HasMiddleware
                 return response()->json(['status' => 'error', 'message' => 'Member not found'], 404);
             }
 
-            if ($member->hasOpenLoan()) {
-                throw new RuleException('A member with an open loan cannot be deleted.');
-            }
             DB::transaction(function () use ($member, $leadership) {
+                // The member row first, as loan creation does: a loan cannot be made while this checks.
+                $member = Member::lockForUpdate()->findOrFail($member->id);
+                app(\App\Services\LoanEligibility::class)->assertCanLeaveService($member, 'delete');
                 $leadership->endAll($member, now('Asia/Kolkata')->toDateString(), 'Member deleted');
                 $member->delete();
             });
@@ -239,8 +239,16 @@ class MemberController extends Controller implements HasMiddleware
             if (! in_array($member->status, Status::MEMBER_IN_GROUP, true)) {
                 return response()->json(['status' => 'error', 'message' => "A {$member->status} member cannot be switched on or off"], 422);
             }
-            $from = $member->status;
-            DB::transaction(function () use ($member, $from) {
+            DB::transaction(function () use ($member) {
+                // The member row first, as loan creation does: the two cannot pass each other.
+                $member = Member::lockForUpdate()->findOrFail($member->id);
+                $from = $member->status;
+                if (! in_array($from, Status::MEMBER_IN_GROUP, true)) {
+                    throw new RuleException("A {$from} member cannot be switched on or off");
+                }
+                if ($from === Status::ACTIVE) {
+                    app(\App\Services\LoanEligibility::class)->assertCanLeaveService($member, 'deactivate');
+                }
                 $member->status = $from === Status::ACTIVE ? Status::INACTIVE : Status::ACTIVE;
                 $member->save();
                 $member->events()->create([
@@ -250,7 +258,9 @@ class MemberController extends Controller implements HasMiddleware
             });
             $this->logActivity('TOGGLE_STATUS', 'Member', "Toggled member status: {$member->member_no}");
 
-            return response()->json(['status' => 'success', 'message' => 'Member status updated successfully', 'data' => $member->only('id', 'status')], 200);
+            return response()->json(['status' => 'success', 'message' => 'Member status updated successfully', 'data' => $member->fresh()->only('id', 'status')], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
         } catch (\Throwable $th) {
             return response()->json([
                 'status' => 'error',
@@ -405,11 +415,13 @@ class MemberController extends Controller implements HasMiddleware
                 return response()->json(['status' => 'error', 'message' => "A {$member->status} member cannot leave a group"], 422);
             }
             $data = $request->validated();
-            $from = $member->status;
-            if ($member->hasOpenLoan()) {
-                throw new RuleException('A member with an open loan cannot leave the group.');
-            }
-            DB::transaction(function () use ($member, $data, $from, $leadership) {
+            DB::transaction(function () use ($member, $data, $leadership) {
+                $member = Member::lockForUpdate()->findOrFail($member->id);
+                if (! in_array($member->status, Status::MEMBER_IN_GROUP, true)) {
+                    throw new RuleException("A {$member->status} member cannot leave a group");
+                }
+                app(\App\Services\LoanEligibility::class)->assertCanLeaveService($member, 'exit');
+                $from = $member->status;
                 $leadership->endAll($member, $data['left_on'], $data['reason']);
                 $member->status = 'exited';
                 $member->save();
@@ -420,7 +432,7 @@ class MemberController extends Controller implements HasMiddleware
             });
             $this->logActivity('UPDATE', 'Member', "Member left the group: {$member->member_no}", $data);
 
-            return response()->json(['status' => 'success', 'message' => 'Member left the group', 'data' => $member->only('id', 'status')], 200);
+            return response()->json(['status' => 'success', 'message' => 'Member left the group', 'data' => $member->fresh()->only('id', 'status')], 200);
         } catch (RuleException $e) {
             return $e->respond();
         } catch (\Throwable $th) {

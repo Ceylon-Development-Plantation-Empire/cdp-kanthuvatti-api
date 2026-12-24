@@ -42,6 +42,7 @@ class GroupLoanController extends Controller implements HasMiddleware
             new Middleware('permission:Loan Reopen Approve', only: ['reopenAccept', 'reopenRefuse']),
             new Middleware('permission:Loan Reject', only: ['reject']),
             new Middleware('permission:Loan Disburse', only: ['disburse']),
+            new Middleware('permission:Loan Written Off Override', only: ['writtenOffOverride']),
             // Which level is next depends on the loan; holding none at all is refused before looking it up.
             new Middleware(function ($request, $next) {
                 $levels = ApprovalLevel::with('permission')->where('applies_to', 'loan')->where('is_active', true)->get();
@@ -127,6 +128,28 @@ class GroupLoanController extends Controller implements HasMiddleware
             return response()->json([
                 'status' => 'error',
                 'message' => 'Failed to create group loan',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
+    /** One reason for the whole group loan; a record for each member and each earlier written-off loan. */
+    public function writtenOffOverride(\App\Http\Requests\WrittenOffOverrideRequest $request, string $id, \App\Services\LoanEligibility $eligibility, LoanCycle $cycle)
+    {
+        try {
+            $groupLoan = GroupLoan::find($id);
+            if (! $groupLoan) {
+                return response()->json(['status' => 'error', 'message' => 'Group loan not found'], 404);
+            }
+            \Illuminate\Support\Facades\DB::transaction(fn () => $eligibility->grantGroup($groupLoan, $request->user(), $request->validated('reason')), 3); // a deadlock victim runs again, whole
+
+            return response()->json(['status' => 'success', 'message' => 'Written-off override approved successfully', 'data' => $this->present($groupLoan->fresh(), $cycle)], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to approve the override',
                 'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
             ], 500);
         }
@@ -427,7 +450,9 @@ class GroupLoanController extends Controller implements HasMiddleware
         $groupLoan->load(['memberGroup.centre:id,branch_id,code,name,meeting_day', 'plan:id,code,name', 'creator:id,name', 'loans.member', 'loans.events.user']);
         $this->stage($groupLoan, $cycle);
         $history = app(ApplicationHistory::class);
-        $groupLoan->loans->each(function (Loan $loan) use ($history) {
+        $eligibility = app(\App\Services\LoanEligibility::class);
+        $groupLoan->loans->each(function (Loan $loan) use ($history, $eligibility) {
+            $loan->setAttribute('eligibility', $eligibility->summary($loan, request()->user()));
             $loan->setAttribute('previous_rejected_loans', $history->loans($loan));
             $loan->makeHidden('terms_snapshot')->unsetRelation('events');
         });

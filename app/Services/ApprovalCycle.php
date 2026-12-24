@@ -217,7 +217,7 @@ abstract class ApprovalCycle
             $locked = $this->model()::lockForUpdate()->findOrFail($record->id);
 
             return [$locked, $work($locked)];
-        });
+        }, 3); // a deadlock victim is run again, whole: nothing was kept, and the notice below is sent only after the commit
         if ($this->notifications) {
             $this->notify($record, $user, $title);
         }
