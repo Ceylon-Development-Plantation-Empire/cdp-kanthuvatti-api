@@ -16,7 +16,7 @@ class LayoutRenderer
      * @param  array<string, mixed>  $layout
      * @param  array{values: array<string, string>, rows: array<string, list<array<string, string>>>, approvers: list<string>, photos: array<string, ?string>}  $data
      */
-    public function pdf(array $layout, array $data, string $locale, string $documentNo, string $printedAt, string $title): PdfResult
+    public function pdf(array $layout, array $data, string $locale, string $documentNo, string $printedAt, string $title, ?string $scanCode = null): PdfResult
     {
         // The page footer follows the document's language, not the screen's.
         $screen = app()->getLocale();
@@ -26,7 +26,7 @@ class LayoutRenderer
             // Placed elements are measured from the paper's corner, so the writer is given no margins.
             $page = $placed ? ['margins' => array_fill_keys(['top', 'right', 'bottom', 'left'], 0)] + $layout['page'] : $layout['page'];
 
-            return $this->renderer->render($this->html($layout, $data, $locale, ['document_no' => $documentNo, 'printed_at' => $printedAt]), $documentNo, $printedAt, $page, $title, $placed);
+            return $this->renderer->render($this->html($layout, $data, $locale, ['document_no' => $documentNo, 'printed_at' => $printedAt, 'scan_code' => $scanCode ?? $documentNo]), $documentNo, $printedAt, $page + ['scan_code' => $scanCode ?? $documentNo], $title, $placed);
         } finally {
             app()->setLocale($screen);
         }
@@ -40,7 +40,7 @@ class LayoutRenderer
         $style = $layout['style'] ?? [];
         $base = $style['base_size'] ?? 10;
         $line = $style['line_height'] ?? 1.3;
-        $border = ($style['border_width'] ?? 0.25).'mm solid '.Catalog::PALETTE[$style['border_color'] ?? 'black'];
+        $border = ($style['border_width'] ?? 0.25).'mm solid '.Catalog::palette()[$style['border_color'] ?? 'black'];
         $latin = config('documents.font_latin');
 
         $html = "<style>
@@ -87,7 +87,7 @@ class LayoutRenderer
             empty($block['italic']) ? null : 'font-style: italic',
             empty($block['underline']) ? null : 'text-decoration: underline',
             isset($block['align']) ? "text-align: {$block['align']}" : null,
-            isset($block['color']) ? 'color: '.Catalog::PALETTE[$block['color']] : null,
+            isset($block['color']) ? 'color: '.Catalog::palette()[$block['color']] : null,
             isset($block['space_before']) ? "margin-top: {$block['space_before']}mm" : null,
             isset($block['line_height']) ? "line-height: {$block['line_height']}" : null,
         ];
@@ -177,7 +177,7 @@ class LayoutRenderer
             $height = $slot['height'] ?? 37;
             $path = $data['photos'][$slot['source']] ?? null;
             $inside = $path ? '<img src="'.e($path).'" style="width: '.($width - 2).'mm; height: '.($height - 2).'mm;" />'
-                : e(Catalog::PHOTOS[$slot['source']][$locale].' - '.__('application.paste_photo', [], $locale));
+                : e(__("designer.photos.{$slot['source']}", [], $locale).' - '.__('application.paste_photo', [], $locale));
             $cells .= '<td style="width: '.$width.'mm; height: '.$height.'mm; border: 0.3mm solid #000; text-align: center; vertical-align: middle; font-size: 7pt;">'.$inside.'</td><td style="width: 3mm;"></td>';
         }
 

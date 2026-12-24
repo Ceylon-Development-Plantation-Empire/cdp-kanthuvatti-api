@@ -3,6 +3,7 @@
 namespace App\Notifications;
 
 use App\Models\Loan;
+use App\Models\LoanExtension;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Notifications\Notification;
 
@@ -18,14 +19,16 @@ class StepNotification extends Notification
 
     public function toArray(object $notifiable): array
     {
-        $loan = $this->record instanceof Loan;
-        $what = $loan ? $this->record->loan_no : "{$this->record->member_no} {$this->record->name_ta}";
+        // An extension notice opens its loan.
+        $record = $this->record instanceof LoanExtension ? $this->record->loan : $this->record;
+        $loan = $record instanceof Loan;
+        $what = $loan ? $record->loan_no : "{$record->member_no} {$record->name_ta}";
 
         return [
             'type' => $loan ? 'LOAN_STEP' : 'MEMBER_STEP',
             'title' => $this->title,
             'message' => "{$this->title}: {$what} (by {$this->actor}).",
-            $loan ? 'loan_id' : 'member_id' => $this->record->getKey(),
+            $loan ? 'loan_id' : 'member_id' => $record->getKey(),
             'status' => $this->record->status,
         ];
     }

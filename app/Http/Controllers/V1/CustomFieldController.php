@@ -18,7 +18,19 @@ class CustomFieldController extends Controller implements HasMiddleware
     public static function middleware(): array
     {
         return [
-            new Middleware('permission:Custom Field Index', only: ['index', 'show', 'getCustomFieldList']),
+            new Middleware('permission:Custom Field Index', only: ['index', 'show']),
+            // Filling a field needs only the owner's own permissions (spec 5C), so those may read the definitions.
+            new Middleware(function ($request, $next) {
+                $owner = [
+                    'member' => ['Member Index', 'Member Create', 'Member Update'],
+                    'loan' => ['Loan Index', 'Loan Create', 'Loan Update', 'Group Loan Create'],
+                    'member_group' => ['Member Group Index', 'Member Group Create', 'Member Group Update'],
+                    'centre' => ['Centre Index', 'Centre Create', 'Centre Update'],
+                ][(string) $request->query('applies_to')] ?? [];
+                abort_unless($request->user()->canAny(['Custom Field Index', ...$owner]), 403, 'You do not have permission to see these fields.');
+
+                return $next($request);
+            }, only: ['getCustomFieldList']),
             new Middleware('permission:Custom Field Create', only: ['store']),
             new Middleware('permission:Custom Field Update', only: ['update']),
             new Middleware('permission:Custom Field Delete', only: ['destroy']),

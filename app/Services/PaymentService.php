@@ -2,7 +2,9 @@
 
 namespace App\Services;
 
+use App\Exceptions\LockOrderRetry;
 use App\Exceptions\RuleException;
+use App\Models\GroupShareEntry;
 use App\Models\Loan;
 use App\Models\LoanInstallment;
 use App\Models\LoanPayment;
@@ -50,10 +52,29 @@ class PaymentService
         return $loan->events()->where('event', 'disbursed')->first()?->effective_on?->toDateString();
     }
 
+    /**
+     * Holds the members a payment refers to, before any group or loan is locked. Saving a payment row locks its
+     * payer through the foreign key; taken after the loan, that deadlocks with whoever holds the member and wants
+     * the loan. Shared, so payments do not wait for one another.
+     *
+     * @param  iterable<int|null>  $memberIds
+     */
+    public static function lockMembers(iterable $memberIds): void
+    {
+        $ids = collect($memberIds)->filter()->map(fn ($id) => (int) $id)->unique()->sort()->values();
+        if ($ids->isNotEmpty()) {
+            Member::whereIn('id', $ids)->orderBy('id')->sharedLock()->get(['id']);
+        }
+    }
+
     /** Money taken outside a collection sheet. */
     public function direct(Loan $loan, array $data, User $user): LoanPayment
     {
-        return DB::transaction(function () use ($loan, $data, $user) {
+        $shared = SharedShares::lockable($loan->group_loan_id);
+
+        return DB::transaction(function () use ($loan, $data, $user, $shared) {
+            self::lockMembers([$loan->member_id, $data['payer_member_id'] ?? null]);
+            SharedShares::lock($shared); // before any loan is locked
             $loan = Loan::lockForUpdate()->findOrFail($loan->id);
             $key = $data['idempotency_key'] ?? null;
             if ($key && $same = LoanPayment::where('idempotency_key', $key)->first()) {
@@ -87,9 +108,13 @@ class PaymentService
      *
      * @param  array<string, mixed>  $attributes  loan_payments columns other than loan, amount and receipt
      * @param  bool  $settlement  closing a loan: principal comes before everything else
+     * @param  bool  $wholeInstalments  off for a proportional group payment, which cannot be whole instalments for every member
+     * @param  ?array{batch: string, allocation: string, key: ?string}  $share  the group payment this is a part of
      */
-    public function record(Loan $loan, BigDecimal $amount, array $attributes, ?LoanInstallment $only = null, bool $settlement = false): LoanPayment
-    {
+    public function record(
+        Loan $loan, BigDecimal $amount, array $attributes, ?LoanInstallment $only = null, bool $settlement = false,
+        bool $wholeInstalments = true, ?array $share = null,
+    ): LoanPayment {
         if (! in_array($loan->status, self::TAKES_MONEY, true)) {
             throw new RuleException("A {$loan->status} loan takes no payments.");
         }
@@ -106,9 +131,13 @@ class PaymentService
         if ($amount->isLessThanOrEqualTo(0) || $amount->isGreaterThan($owed)) {
             throw new RuleException("Enter an amount above zero and at most {$owed}, which is what is still owed.", 'amount');
         }
-        if (! $only && ! $settlement && $loan->status === 'disbursed') {
+        if ($wholeInstalments && ! $only && ! $settlement && $loan->status === 'disbursed') {
             $this->requireWholeInstalments($loan, $rows, $amount);
         }
+
+        // A share of a shared group loan keeps the group's ledger, whichever way the money came in.
+        $ledger = SharedShares::isShare($loan)
+            ? [SharedShares::memberBalance($loan->id), SharedShares::groupBalance($loan->group_loan_id)] : null;
 
         $payment = LoanPayment::create($attributes + [
             'loan_id' => $loan->id,
@@ -116,6 +145,10 @@ class PaymentService
             'receipt_no' => $this->numbers->next('receipt', $loan->branch_id),
         ]);
         $this->allocate($payment, $rows, $amount, $settlement, $loan->branch_id);
+        if ($ledger) {
+            SharedShares::enter($loan, $payment, ...$ledger, batch: $share['batch'] ?? null,
+                allocation: $share['allocation'] ?? 'member', key: $share['key'] ?? null);
+        }
 
         return $payment;
     }
@@ -123,19 +156,61 @@ class PaymentService
     /** Undoes one payment with a mirror row. The original is never changed or removed. */
     public function reverse(LoanPayment $payment, string $reason, User $user, ?string $key = null): LoanPayment
     {
-        return DB::transaction(function () use ($payment, $reason, $user, $key) {
+        // Normally one pass. A pass is repeated, with a longer list of loans to lock first, only when an approval for a loan
+        // that was not on the list appeared meanwhile: the pass was rolled back whole, so nothing is done twice.
+        $lockedFirst = [];
+        for ($pass = 1; ; $pass++) {
+            try {
+                return $this->reverseOnce($payment, $reason, $user, $key, $lockedFirst);
+            } catch (LockOrderRetry $retry) {
+                // Inside someone else's transaction (a send-back) the locks of the earlier reversals are still held, so a second
+                // pass here would lock in the wrong order: it goes to the outermost transaction, which starts again whole.
+                if ($pass >= 3 || DB::transactionLevel() > 0) {
+                    throw $retry;
+                }
+                $lockedFirst = $retry->loanIds;
+            }
+        }
+    }
+
+    /** @param  list<int>  $alsoLockFirst  loans an earlier pass found it should have locked first */
+    private function reverseOnce(LoanPayment $payment, string $reason, User $user, ?string $key, array $alsoLockFirst): LoanPayment
+    {
+        // A deadlock victim is run again, up to three times, as a whole: its changes were rolled back. Only outermost.
+        ['group_loan_id' => $groupLoanId, 'member_id' => $memberId] = Loan::whereKey($payment->loan_id)->first(['group_loan_id', 'member_id'])->only('group_loan_id', 'member_id');
+        $groupLoanId = SharedShares::lockable($groupLoanId);
+
+        return DB::transaction(function () use ($payment, $reason, $user, $key, $alsoLockFirst, $groupLoanId, $memberId) {
+            self::lockMembers([$memberId, $payment->payer_member_id]);
+            SharedShares::lock($groupLoanId);
+            // Lock order: the loans holding an approval against this loan first, then this loan (see LoanEligibility::loansApprovedAgainst).
+            $eligibility = app(LoanEligibility::class);
+            $lockedFirst = [];
+            if (Loan::whereKey($payment->loan_id)->value('status') === 'written_off') {
+                $lockedFirst = collect($eligibility->loansApprovedAgainst($payment->loan_id))->merge($alsoLockFirst)->unique()->sort()->values()->all();
+                $eligibility->lockLoansFirst($lockedFirst);
+            }
             $loan = Loan::lockForUpdate()->findOrFail($payment->loan_id);
+            // The reads above opened this transaction's snapshot before the lock was won, so what another transaction committed
+            // while this one waited would not be seen by a plain read. A locking read always sees the latest committed rows.
+            $reversedNow = LoanPayment::where('reversal_of_id', $payment->id)->lockForUpdate()->exists();
             // The same request sent twice returns the reversal the first one made.
-            if ($key && $same = LoanPayment::where('idempotency_key', $key)->first()) {
+            if ($key && $same = LoanPayment::where('idempotency_key', $key)->lockForUpdate()->first()) {
                 if ($same->reversal_of_id !== $payment->id) {
                     throw new RuleException('This key was used for another payment.', 'idempotency_key');
                 }
 
                 return $same->load('allocations');
             }
+            if ($reversedNow) {
+                throw new RuleException('This payment has already been reversed.');
+            }
             if ($why = $this->cannotReverse($payment, $loan)) {
                 throw new RuleException($why);
             }
+
+            $ledger = SharedShares::isShare($loan)
+                ? [SharedShares::memberBalance($loan->id), SharedShares::groupBalance($loan->group_loan_id)] : null;
 
             $reversal = LoanPayment::create([
                 'loan_id' => $loan->id,
@@ -168,9 +243,17 @@ class PaymentService
             if ($loan->status === 'closed') {
                 $this->reopen($loan, $user, $reason);
             }
+            if ($ledger) {
+                $original = GroupShareEntry::where('loan_payment_id', $payment->id)->first();
+                SharedShares::enter($loan, $reversal, ...$ledger, batch: $original?->batch, allocation: $original?->allocation ?? 'member');
+            }
+            // The debt of a written-off loan went up: end the approvals made for less. Same transaction as this reversal.
+            if ($loan->status === 'written_off') {
+                $eligibility->invalidateAfterReversal($loan, $reversal, $user, $lockedFirst);
+            }
 
             return $reversal;
-        });
+        }, 3);
     }
 
     /** Why a payment cannot be reversed, or null when it can. The one rule behind the button and the endpoint. */
@@ -294,8 +377,9 @@ class PaymentService
     /** A reversal brings a closed loan back, with anything that was waived at closing. */
     private function reopen(Loan $loan, User $user, string $reason): void
     {
-        $loan->installments()->where('status', 'waived')->get()->each(fn (LoanInstallment $row) => $this->settle($row, Backdate::today()));
-        if (! $loan->installments()->open()->exists()) {
+        // Locking reads: a close that committed while this transaction waited is not in its snapshot.
+        $loan->installments()->where('status', 'waived')->lockForUpdate()->get()->each(fn (LoanInstallment $row) => $this->settle($row, Backdate::today()));
+        if (! $loan->installments()->open()->lockForUpdate()->exists()) {
             return;
         }
         if (Loan::where('member_id', $loan->member_id)->whereKeyNot($loan->id)->whereNotNull('open_marker')->exists()) {

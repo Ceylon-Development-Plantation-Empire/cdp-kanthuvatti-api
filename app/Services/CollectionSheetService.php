@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Exceptions\LockOrderRetry;
 use App\Exceptions\RuleException;
 use App\Models\Centre;
 use App\Models\CollectionSheet;
@@ -14,6 +15,7 @@ use App\Models\Setting;
 use App\Models\User;
 use App\Support\Status;
 use Carbon\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -57,11 +59,19 @@ class CollectionSheetService
      */
     public function submit(CollectionSheet $sheet, array $data, User $user): CollectionSheet
     {
-        return DB::transaction(function () use ($sheet, $data, $user) {
+        $shared = $this->sharedGroupsOf($sheet);
+        // Read before the transaction, like the groups: the borrowers of the lines, and whoever covers for one.
+        $members = DB::table('collection_sheet_lines as l')->join('loan_installments as i', 'i.id', '=', 'l.loan_installment_id')
+            ->join('loans', 'loans.id', '=', 'i.loan_id')->where('l.collection_sheet_id', $sheet->id)->pluck('loans.member_id')
+            ->merge(collect($data['lines'])->flatMap(fn (array $line) => array_column($line['covers'] ?? [], 'member_id')));
+
+        return DB::transaction(function () use ($sheet, $data, $user, $shared, $members) {
             $sheet = CollectionSheet::lockForUpdate()->findOrFail($sheet->id);
             if ($sheet->status !== Status::DRAFT) {
                 throw new RuleException('This sheet has already been submitted.');
             }
+            PaymentService::lockMembers($members);
+            array_map(SharedShares::lock(...), $shared);
             $branchId = $sheet->centre->branch_id;
             $date = $sheet->collection_date->toDateString();
             $this->requireWindow($sheet, $user, $data['backdate_reason'] ?? null, $branchId);
@@ -75,6 +85,8 @@ class CollectionSheetService
 
             // Loan by loan, oldest instalment first: a later week takes money only once the earlier ones are full.
             $byLoan = $lines->sortBy('installment.installment_no')->groupBy('installment.loan_id');
+            // All the loans at once, lowest id first, the order a send-back uses. Posting goes by how far behind a loan is.
+            Loan::whereIn('id', $byLoan->keys())->orderBy('id')->lockForUpdate()->get(['id']);
             foreach ($byLoan as $loanId => $loanLines) {
                 $loan = Loan::lockForUpdate()->findOrFail($loanId);
                 $short = false;
@@ -118,19 +130,90 @@ class CollectionSheetService
     /** A verified sheet is only corrected by reversing single payments. */
     public function sendBack(CollectionSheet $sheet, string $reason, User $user): CollectionSheet
     {
-        return DB::transaction(function () use ($sheet, $reason, $user) {
+        // Normally one pass. A pass is run again, with a longer list of loans to lock first, only when it found that a loan
+        // with an approval had not been locked before the loans it reverses. It was rolled back whole, so nothing is done twice.
+        $alsoLockFirst = [];
+        for ($pass = 1; ; $pass++) {
+            try {
+                return $this->sendBackOnce($sheet, $reason, $user, $alsoLockFirst);
+            } catch (LockOrderRetry $retry) {
+                if ($pass >= 3) {
+                    throw $retry;
+                }
+                $alsoLockFirst = $retry->loanIds;
+            }
+        }
+    }
+
+    /** @param  list<int>  $alsoLockFirst */
+    private function sendBackOnce(CollectionSheet $sheet, string $reason, User $user, array $alsoLockFirst): CollectionSheet
+    {
+        // A deadlock victim is run again here, as a whole, up to three times: this is the outermost transaction, and none of it was kept.
+        // The single reversals inside are not run again on their own: they would still hold the locks of the ones before.
+        $shared = $this->sharedGroupsOf($sheet);
+
+        return DB::transaction(function () use ($sheet, $reason, $user, $alsoLockFirst, $shared) {
             $sheet = CollectionSheet::lockForUpdate()->findOrFail($sheet->id);
             if ($sheet->status !== 'submitted') {
                 throw new RuleException('Only a submitted sheet can be sent back.');
             }
-            LoanPayment::live()->whereIn('collection_sheet_line_id', $sheet->lines()->pluck('id'))->orderByDesc('id')->get()
-                ->each(fn (LoanPayment $payment) => $this->payments->reverse($payment, $reason, $user));
+            $lineIds = $sheet->lines()->pluck('id');
+            // Members first, as in the lock order of LoanEligibility: each reversal row refers to its payer, and saving it
+            // locks that member. Taking the member after the loan deadlocks with whoever holds the member and wants the loan.
+            $posted = LoanPayment::live()->whereIn('collection_sheet_line_id', $lineIds)->get(['loan_id', 'payer_member_id']);
+            $members = Loan::whereIn('id', $posted->pluck('loan_id'))->pluck('member_id')->merge($posted->pluck('payer_member_id'));
+            PaymentService::lockMembers($members);
+            array_map(SharedShares::lock(...), $shared);
+            $this->lockLoansInOrder(LoanPayment::live()->whereIn('collection_sheet_line_id', $lineIds)->get(), $alsoLockFirst);
+            // Read again under the locks: a payment of this sheet reversed on its own a moment ago is not reversed twice.
+            $payments = LoanPayment::live()->whereIn('collection_sheet_line_id', $lineIds)->orderByDesc('id')->lockForUpdate()->get();
+            $payments->each(fn (LoanPayment $payment) => $this->payments->reverse($payment, $reason, $user));
             $sheet->status = Status::DRAFT;
             $sheet->fill(['submitted_at' => null, 'remarks' => $reason])->save();
             $this->build($sheet);
 
             return $sheet;
-        });
+        }, 3);
+    }
+
+    /**
+     * The shared group loans with a line on this sheet, to be locked before any loan. Read before the
+     * transaction starts (see SharedShares::lockable); a sheet without one adds no query inside it.
+     *
+     * @return list<int>
+     */
+    private function sharedGroupsOf(CollectionSheet $sheet): array
+    {
+        return DB::table('collection_sheet_lines as l')->join('loan_installments as i', 'i.id', '=', 'l.loan_installment_id')
+            ->join('loans', 'loans.id', '=', 'i.loan_id')->join('group_loans as g', 'g.id', '=', 'loans.group_loan_id')
+            ->where('l.collection_sheet_id', $sheet->id)->where('g.structure', 'shared')
+            ->distinct()->orderBy('g.id')->pluck('g.id')->all();
+    }
+
+    /**
+     * LOCK ORDER of a send-back. It reverses payments of several loans in one transaction and keeps every lock to the end,
+     * so the loans are locked here, all at once, in the same order everything else uses (see LoanEligibility::loansApprovedAgainst):
+     * first the new loans that hold an approval against a written-off loan being reversed, lowest id first, then the loans
+     * of the payments, lowest id first. The reversals that follow find every lock already held.
+     */
+    public function lockLoansInOrder(Collection $payments, array $alsoLockFirst): void
+    {
+        if ($payments->isEmpty()) {
+            return;
+        }
+        $eligibility = app(LoanEligibility::class);
+        $loanIds = $payments->pluck('loan_id')->unique()->sort()->values();
+        $writtenOff = Loan::whereIn('id', $loanIds)->where('status', 'written_off')->pluck('id');
+        $first = collect($alsoLockFirst);
+        foreach ($writtenOff as $id) {
+            $first = $first->merge($eligibility->loansApprovedAgainst($id));
+        }
+        $eligibility->lockLoansFirst($first->unique()->sort()->values()->all());
+        $locked = Loan::whereIn('id', $loanIds)->orderBy('id')->lockForUpdate()->get(['id', 'status']);
+        // Read under the lock, so it is the status now: a loan written off since the list above was made needs its approvals locked first.
+        if ($locked->where('status', 'written_off')->pluck('id')->diff($writtenOff)->isNotEmpty()) {
+            throw new LockOrderRetry($first->unique()->sort()->values()->all());
+        }
     }
 
     /** The sheet with its lines, each showing who owes what and what has been paid into it. */

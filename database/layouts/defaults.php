@@ -73,8 +73,8 @@ return [
                 $rule('rule_title', 45.6), $rule('rule_fields', 60.0), $rule('rule_loan', 124.1), $rule('rule_amounts', 137.5),
                 $rule('rule_promise', 150.2), $rule('rule_text', 172.7), $rule('rule_witness', 223.0), $rule('rule_bottom', 238.8),
                 $el('logo', 'image', [22.2, 21.7, 40.4, 18], ['asset' => 'default']),
-                $text('company', [67.3, 22.1, 87.5, 8.5], $same('CDP CAPITAL (PVT) LTD'), ['size' => 24, 'bold' => true, 'align' => 'center']),
-                $text('company_line', [67.3, 32.2, 87.5, 13], $same("FINANCIAL SOLUTIONS\n(LOAN, LEASING, PAWNING)"), ['size' => 12.5, 'bold' => true, 'align' => 'center', 'line_height' => 1.4]),
+                $text('company', [63.5, 22.0, 136.5, 11.2], $same('CDP CAPITAL (PVT) LTD'), ['size' => 24, 'bold' => true, 'align' => 'center']),
+                $text('company_line', [63.5, 33.3, 136.5, 12.1], $same("FINANCIAL SOLUTIONS\n(LOAN, LEASING, PAWNING)"), ['size' => 12, 'bold' => true, 'align' => 'center', 'line_height' => 1.3]),
                 $text('title', [87.0, 47.8, 44.4, 9.5], $app('title'), ['size' => 11, 'bold' => true, 'align' => 'center', 'valign' => 'middle', 'border' => true, 'border_width' => 0.35]),
 
                 // Only the labels and colons are ruled; the values stand free of lines (as on the paper form), left of the photo boxes.
@@ -122,7 +122,7 @@ return [
                 $text('note_title', [18.3, 152.3, 183.1, 8], $app('note_title'), ['size' => 14.5, 'bold' => true, 'align' => 'center']),
                 $text('note_date', [20.3, 160.2, 90, 5.5], $words(__('application.date', [], 'ta').' : {loan.date}', __('application.date', [], 'en').' : {loan.date}')),
                 $text('note_name', [20.3, 166.1, 120, 5.5], $words(__('application.i', [], 'ta').' {member.name}', __('application.i', [], 'en').' {member.name}')),
-                $text('promise', [20.3, 173.0, 179, 25], $words($promise('ta'), $promise('en')), ['align' => 'justify', 'size' => 10.5, 'line_height' => 1.9]),
+                $text('promise', [20.3, 173.0, 179, 32.5], $words($promise('ta'), $promise('en')), ['align' => 'justify', 'size' => 10.5, 'line_height' => 1.65]),
 
                 $el('sign_member', 'signature', [20.3, 206, 60, 15.6], ['label' => $app('sign_member'), 'align' => 'left', 'padding' => 0]),
                 $el('sign_husband', 'signature', [82, 206, 60, 15.6], ['label' => $app('sign_husband'), 'align' => 'center', 'padding' => 0]),
@@ -147,14 +147,23 @@ return [
         $say('member', [17.1, 20.2, 90, 5], $words('{member.name}', '{member.name}'), ['size' => 8]),
         $say('loan_no', [191, 20.2, 90, 5], $words('கடன் எண் : {loan.no}', 'Loan no. : {loan.no}'), ['size' => 8, 'align' => 'right']),
         ...array_map(fn (array $at) => $put($at[0], 'table', [$at[1], 27.5, 132.1, 149.1], [
-            'rows' => 'schedule', 'row_height' => 7.1, 'from_row' => $at[2], 'borders' => 'all', 'header_fill' => 'light', 'size' => 9, 'valign' => 'middle',
+            'rows' => 'schedule', 'row_height' => 7.1, 'from_row' => $at[2], 'borders' => 'all', 'header_fill' => 'light', 'size' => 7.5, 'valign' => 'middle',
             'columns' => [
-                $tableColumn($words('வாரம்', 'Weeks'), 'schedule.installment_no', 17.1, 'center'),
-                $tableColumn($words('தேதி', 'Date'), 'schedule.due_date', 30.9, 'center'),
-                $tableColumn($words('தவணை (₹)', 'Instalment (₹)'), 'schedule.total_due', 35.1, 'center'),
-                $tableColumn($words('கையொப்பம்', 'Signature'), null, 49, 'center'),
+                $tableColumn($words('எண்', 'No.'), 'schedule.installment_no', 9, 'center'),
+                $tableColumn($words('தேதி', 'Date'), 'schedule.due_date', 19.1, 'center'),
+                $tableColumn($words('ஆரம்பம்', 'Opening'), 'schedule.opening_principal', 17, 'right'),
+                $tableColumn($words('முதல்', 'Principal'), 'schedule.principal_due', 15, 'right'),
+                $tableColumn($words('வட்டி', 'Interest'), 'schedule.interest_due', 14, 'right'),
+                $tableColumn($words('தவணை', 'Instalment'), 'schedule.instalment', 16, 'right'),
+                $tableColumn($words('நிலுவை', 'Closing'), 'schedule.closing_principal', 17, 'right'),
+                $tableColumn($words('%', 'Slab'), 'schedule.rate_slab', 11, 'center'),
+                $tableColumn($words('ஒப்பம்', 'Sign'), null, 14, 'center'),
             ],
         ]), [['schedule_left', 17.1, 1], ['schedule_right', 149.2, 21]]),
+        $say('totals', [17.1, 179, 263.8, 6], $words(
+            'திருப்பிச் செலுத்த வேண்டிய மொத்தம் : ₹ {loan.total_payable}     உறுப்பினருக்கு மொத்தச் செலவு : ₹ {loan.total_cost}',
+            'Total to repay : ₹ {loan.total_payable}     Total cost to member : ₹ {loan.total_cost}',
+        ), ['size' => 10, 'bold' => true, 'align' => 'center']),
     ], ['size' => 'A4', 'orientation' => 'L', 'margins' => ['top' => 10, 'right' => 10, 'bottom' => 10, 'left' => 10]])],
 
     'member_passbook' => ['Member passbook', false, $placed([

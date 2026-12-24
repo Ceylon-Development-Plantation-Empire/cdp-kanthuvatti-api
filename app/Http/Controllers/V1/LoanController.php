@@ -2,7 +2,6 @@
 
 namespace App\Http\Controllers\V1;
 
-use Brick\Math\BigDecimal;
 use App\Exceptions\LoanTermsException;
 use App\Exceptions\RuleException;
 use App\Http\Controllers\Controller;
@@ -15,21 +14,27 @@ use App\Http\Requests\PreviewLoanRequest;
 use App\Http\Requests\ReasonRequest;
 use App\Http\Requests\RescheduleLoanRequest;
 use App\Http\Requests\UpdateLoanRequest;
+use App\Http\Requests\WrittenOffOverrideRequest;
 use App\Models\ApprovalLevel;
 use App\Models\Loan;
-use App\Services\LoanCalculator;
 use App\Services\ApplicationHistory;
 use App\Services\CustomValues;
+use App\Services\LoanCalculator;
 use App\Services\LoanCycle;
+use App\Services\LoanEligibility;
 use App\Services\LoanService;
 use App\Services\LoanServicing;
 use App\Services\LoanSummary;
 use App\Services\PaymentService;
-use App\Traits\ActivityLogTrait;
 use App\Support\Status;
+use App\Traits\ActivityLogTrait;
+use Brick\Math\BigDecimal;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Routing\Controllers\HasMiddleware;
 use Illuminate\Routing\Controllers\Middleware;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class LoanController extends Controller implements HasMiddleware
 {
@@ -54,6 +59,9 @@ class LoanController extends Controller implements HasMiddleware
             new Middleware('permission:Loan Reschedule', only: ['reschedule']),
             new Middleware('permission:Loan Write Off', only: ['writeOff']),
             new Middleware('permission:Loan Close', only: ['close']),
+            // The balance a member owes on written-off loans, for a form that is about to make a loan.
+            new Middleware('permission:Loan Create|Group Loan Create', only: ['eligibility']),
+            new Middleware('permission:Loan Written Off Override', only: ['writtenOffOverride']),
             // Which level is next depends on the loan; holding none at all is refused before looking it up.
             new Middleware(function ($request, $next) {
                 $levels = ApprovalLevel::with('permission')->where('applies_to', 'loan')->where('is_active', true)->get();
@@ -92,7 +100,7 @@ class LoanController extends Controller implements HasMiddleware
                         return $step && $request->user()->can($step);
                     })->values();
                 $page = max(1, $request->integer('page', 1));
-                $loans = new \Illuminate\Pagination\LengthAwarePaginator($mine->forPage($page, $perPage)->values(), $mine->count(), $perPage, $page, ['path' => $request->url()]);
+                $loans = new LengthAwarePaginator($mine->forPage($page, $perPage)->values(), $mine->count(), $perPage, $page, ['path' => $request->url()]);
             } else {
                 $loans = $query->paginate($perPage);
             }
@@ -119,10 +127,52 @@ class LoanController extends Controller implements HasMiddleware
         }
     }
 
+    public function eligibility(Request $request, LoanEligibility $eligibility)
+    {
+        try {
+            $request->validate(['member_ids' => ['required', 'array', 'min:1', 'max:200'], 'member_ids.*' => ['integer', 'exists:members,id']]);
+
+            return response()->json(['status' => 'success', 'message' => 'Eligibility retrieved successfully', 'data' => $eligibility->forMembers($request->input('member_ids'), $request->user())], 200);
+        } catch (ValidationException $e) {
+            throw $e;
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to retrieve eligibility',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
+    /** Approve the written-off exception for this loan only. The permission is checked again inside, from the signed-in user. */
+    public function writtenOffOverride(WrittenOffOverrideRequest $request, string $id, LoanEligibility $eligibility, CustomValues $custom, LoanCycle $cycle)
+    {
+        try {
+            $loan = Loan::find($id);
+            if (! $loan) {
+                return response()->json(['status' => 'error', 'message' => 'Loan not found'], 404);
+            }
+            if ($loan->group_loan_id) {
+                throw new RuleException('This loan is part of a group loan: act on the group loan.');
+            }
+            DB::transaction(fn () => $eligibility->grant($loan, $request->user(), $request->validated('reason')), 3); // a deadlock victim runs again, whole
+
+            return response()->json(['status' => 'success', 'message' => 'Written-off override approved successfully', 'data' => $this->present($loan->fresh(), $custom, $cycle)], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to approve the override',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
     public function preview(PreviewLoanRequest $request, LoanService $loans)
     {
         try {
-            ['snapshot' => $snapshot] = $loans->terms($request->validated(), 'individual');
+            ['snapshot' => $snapshot] = $loans->terms($request->validated(), 'individual', $request->user());
 
             return response()->json(['status' => 'success', 'message' => 'Loan calculated successfully', 'data' => $snapshot], 200);
         } catch (LoanTermsException $e) {
@@ -687,6 +737,7 @@ class LoanController extends Controller implements HasMiddleware
         }
         $loan->setAttribute('custom_fields', $custom->present($loan));
         $loan->setAttribute('summary', app(LoanSummary::class)->for($loan));
+        $loan->setAttribute('eligibility', app(LoanEligibility::class)->summary($loan, request()->user()));
         // What the reviewer and approvers must see (spec 5D).
         $history = app(ApplicationHistory::class);
         $earlierMember = $history->members($loan->member);

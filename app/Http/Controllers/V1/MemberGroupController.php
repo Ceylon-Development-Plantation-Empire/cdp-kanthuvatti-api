@@ -10,6 +10,7 @@ use App\Http\Requests\UpdateMemberGroupRequest;
 use App\Models\Centre;
 use App\Models\Member;
 use App\Models\MemberGroup;
+use App\Models\MemberGroupCategory;
 use App\Services\CustomValues;
 use App\Services\LeadershipService;
 use App\Traits\ActivityLogTrait;
@@ -25,12 +26,14 @@ class MemberGroupController extends Controller implements HasMiddleware
     public static function middleware(): array
     {
         return [
-            new Middleware('permission:Member Group Index', only: ['index', 'show', 'getMemberGroupList', 'leaders']),
+            new Middleware('permission:Member Group Index', only: ['index', 'show', 'getMemberGroupList', 'members']),
+            new Middleware('permission:Member Group View Leader', only: ['leaders']),
             new Middleware('permission:Member Group Create', only: ['store', 'nextCode']),
             new Middleware('permission:Member Group Update', only: ['update']),
             new Middleware('permission:Member Group Delete', only: ['destroy']),
             new Middleware('permission:Member Group Toggle Status', only: ['toggleStatus']),
-            new Middleware('permission:Member Group Change Leader', only: ['changeLeader']),
+            // Which of the four is needed depends on the role and on whether someone holds it: see changeLeader().
+            new Middleware('permission:Member Group Assign Leader|Member Group Change Leader|Member Group Assign Vice Leader|Member Group Change Vice Leader', only: ['changeLeader']),
         ];
     }
 
@@ -38,7 +41,7 @@ class MemberGroupController extends Controller implements HasMiddleware
     {
         try {
             $query = MemberGroup::query();
-            foreach (['centre_id', 'gender_policy'] as $column) {
+            foreach (['centre_id', 'category_id', 'gender_policy'] as $column) {
                 if ($request->filled($column)) {
                     $query->where($column, $request->input($column));
                 }
@@ -50,7 +53,8 @@ class MemberGroupController extends Controller implements HasMiddleware
                 $query->where(fn ($q) => $q->whereAny(['code', 'name'], 'like', "%{$request->search}%"));
             }
             $custom->filter($query, 'member_group', $request->input('cf'));
-            $memberGroups = $query->with(['centre:id,branch_id,code,name'])->withCount('members')->orderBy('code')->paginate(min($request->integer('per_page', 15), 100));
+            $memberGroups = $query->with(['centre:id,branch_id,code,name', 'category:id,code,name,min_members,max_members'])
+                ->withCount(['members' => fn ($q) => $q->whereNotIn('status', Member::GONE)])->orderBy('code')->paginate(min($request->integer('per_page', 15), 100));
             $custom->presentList($memberGroups->getCollection());
 
             return response()->json(['status' => 'success', 'message' => 'Member groups retrieved successfully', 'data' => $memberGroups], 200);
@@ -120,6 +124,13 @@ class MemberGroupController extends Controller implements HasMiddleware
                 throw new RuleException('The group has members this policy does not allow.', 'gender_policy');
             }
             DB::transaction(function () use ($memberGroup, $data, $request, $custom) {
+                $memberGroup = MemberGroup::lockForUpdate()->findOrFail($memberGroup->id);
+                if (! empty($data['category_id']) && (int) $data['category_id'] !== $memberGroup->category_id) {
+                    $max = MemberGroupCategory::findOrFail($data['category_id'])->max_members;
+                    if (($count = $memberGroup->memberCount()) > $max) {
+                        throw new RuleException('This group has :count members, more than the category allows.', 'category_id', 422, ['count' => $count]);
+                    }
+                }
                 $memberGroup->update($data);
                 $custom->save('member_group', $memberGroup, $request->input('custom_fields'), $request->user()->id);
             });
@@ -177,11 +188,18 @@ class MemberGroupController extends Controller implements HasMiddleware
                 return response()->json(['status' => 'error', 'message' => 'Member group not found'], 404);
             }
 
-            $memberGroup->is_active = ! $memberGroup->is_active;
-            $memberGroup->save();
+            // A transaction, so the row lock taken when the group is closed lasts until the save is committed.
+            DB::transaction(function () use ($memberGroup) {
+                $locked = MemberGroup::lockForUpdate()->findOrFail($memberGroup->id);
+                $locked->is_active = ! $locked->is_active;
+                $locked->save();
+                $memberGroup->setRawAttributes($locked->getAttributes(), true);
+            });
             $this->logActivity('TOGGLE_STATUS', 'Member group', "Toggled member group status: {$memberGroup->code}");
 
             return response()->json(['status' => 'success', 'message' => 'Member group status updated successfully', 'data' => $memberGroup->only('id', 'is_active')], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
         } catch (\Throwable $th) {
             return response()->json([
                 'status' => 'error',
@@ -196,7 +214,8 @@ class MemberGroupController extends Controller implements HasMiddleware
         try {
             $memberGroups = MemberGroup::where('is_active', true)
                 ->when($request->filled('centre_id'), fn ($q) => $q->where('centre_id', $request->input('centre_id')))
-                ->orderBy('code')->get(['id', 'centre_id', 'code', 'name', 'gender_policy']);
+                ->when($request->filled('category_id'), fn ($q) => $q->where('category_id', $request->input('category_id')))
+                ->orderBy('code')->get(['id', 'centre_id', 'category_id', 'code', 'name', 'gender_policy']);
 
             return response()->json(['status' => 'success', 'message' => 'Member groups retrieved successfully', 'data' => $memberGroups], 200);
         } catch (\Throwable $th) {
@@ -230,6 +249,37 @@ class MemberGroupController extends Controller implements HasMiddleware
         }
     }
 
+    /** The members in the group now, and every spell anyone has had in it. */
+    public function members(string $id)
+    {
+        try {
+            $memberGroup = MemberGroup::find($id);
+            if (! $memberGroup) {
+                return response()->json(['status' => 'error', 'message' => 'Member group not found'], 404);
+            }
+            $current = $memberGroup->members()->whereNotIn('status', Member::GONE)->orderBy('member_no')
+                ->get(['id', 'member_no', 'name_ta', 'name_en', 'status', 'joined_group_on']);
+            if (auth('api')->user()->can('Member Group View Leader')) {
+                $roles = $memberGroup->memberships()->where('role', '!=', 'member')->whereNull('to_date')->get(['member_id', 'role'])->groupBy('member_id');
+                $current->each(fn (Member $member) => $member->setAttribute('leadership_roles', $roles->get($member->id)?->pluck('role')->all() ?? []));
+            }
+            $history = $memberGroup->memberships()->where('role', 'member')->with('member')
+                ->orderByDesc('from_date')->orderByDesc('id')->get()->map(fn ($spell) => [
+                    'id' => $spell->id, 'member_id' => $spell->member_id, 'member_no' => $spell->member->member_no,
+                    'name_ta' => $spell->member->name_ta, 'name_en' => $spell->member->name_en,
+                    'from_date' => $spell->from_date->toDateString(), 'to_date' => $spell->to_date?->toDateString(), 'reason' => $spell->reason,
+                ]);
+
+            return response()->json(['status' => 'success', 'message' => 'Members retrieved successfully', 'data' => ['members' => $current, 'history' => $history]], 200);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to retrieve members',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
     public function leaders(string $id, LeadershipService $leadership)
     {
         try {
@@ -238,7 +288,9 @@ class MemberGroupController extends Controller implements HasMiddleware
                 return response()->json(['status' => 'error', 'message' => 'Member group not found'], 404);
             }
 
-            return response()->json(['status' => 'success', 'message' => 'Leaders retrieved successfully', 'data' => $leadership->terms($memberGroup)], 200);
+            $history = (bool) auth('api')->user()->can('Member Group Leader History');
+
+            return response()->json(['status' => 'success', 'message' => 'Leaders retrieved successfully', 'data' => $leadership->terms($memberGroup, $history)], 200);
         } catch (\Throwable $th) {
             return response()->json([
                 'status' => 'error',
@@ -258,10 +310,16 @@ class MemberGroupController extends Controller implements HasMiddleware
 
             $data = $request->validated();
             $member = Member::findOrFail($data['member_id']);
-            $leadership->change($memberGroup, $member, $data['role'], $data['from_date'], $data['reason'], $request->user()->id);
+            $user = $request->user();
+            $leadership->change($memberGroup, $member, $data['role'], $data['from_date'], $data['reason'], $user->id, function (bool $replacing) use ($data, $user) {
+                $needed = 'Member Group '.($replacing ? 'Change' : 'Assign').($data['role'] === 'vice_leader' ? ' Vice' : '').' Leader';
+                if (! $user->can($needed)) {
+                    throw new RuleException('You do not have permission to make this leadership change.', null, 403);
+                }
+            });
             $this->logActivity('UPDATE', 'Member group', "Changed {$data['role']} of member group: {$memberGroup->code}", $data);
 
-            return response()->json(['status' => 'success', 'message' => 'Leader changed successfully', 'data' => $leadership->terms($memberGroup)], 200);
+            return response()->json(['status' => 'success', 'message' => 'Leader changed successfully', 'data' => $leadership->terms($memberGroup, (bool) $user->can('Member Group Leader History'))], 200);
         } catch (RuleException $e) {
             return $e->respond();
         } catch (\Throwable $th) {
@@ -275,7 +333,8 @@ class MemberGroupController extends Controller implements HasMiddleware
 
     private function present(MemberGroup $memberGroup, CustomValues $custom): MemberGroup
     {
-        $memberGroup->load(['centre.branch:id,name,code'])->loadCount('members');
+        $memberGroup->load(['centre.branch:id,name,code', 'category:id,code,name,min_members,max_members'])
+            ->loadCount(['members' => fn ($q) => $q->whereNotIn('status', Member::GONE)]);
         $memberGroup->setAttribute('custom_fields', $custom->present($memberGroup));
 
         return $memberGroup;

@@ -12,13 +12,13 @@ use App\Models\GeneratedDocument;
 use App\Models\Loan;
 use App\Models\Member;
 use App\Services\Documents\DocumentPrinter;
+use App\Services\Documents\ScanCode;
+use App\Services\Documents\SignedCopies;
 use App\Traits\ActivityLogTrait;
 use App\Traits\FileUploadTrait;
-use App\Support\Status;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controllers\HasMiddleware;
 use Illuminate\Routing\Controllers\Middleware;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 
 class DocumentController extends Controller implements HasMiddleware
@@ -197,32 +197,20 @@ class DocumentController extends Controller implements HasMiddleware
         }
     }
 
-    public function uploadSignedCopy(UploadSignedCopyRequest $request, string $id)
+    public function uploadSignedCopy(UploadSignedCopyRequest $request, string $id, ScanCode $codes, SignedCopies $copies)
     {
         try {
             $document = GeneratedDocument::find($id);
             if (! $document) {
                 return response()->json(['status' => 'error', 'message' => 'Document not found'], 404);
             }
-            $hash = hash_file('sha256', $request->file('file')->getRealPath());
-            $document = DB::transaction(function () use ($request, $document) {
-                $document = GeneratedDocument::lockForUpdate()->findOrFail($document->id);
-                if (in_array($document->signed_status, ['not_required', 'verified'], true)) {
-                    throw new RuleException($document->signed_status === 'verified'
-                        ? 'The signed copy has been verified and cannot be replaced.' : 'This document is not signed.');
-                }
-                if ($document->loan_id && ! in_array(Loan::find($document->loan_id)->status, [Status::FORMING, Status::REVIEW, Status::ON_HOLD], true)) {
-                    throw new RuleException('The loan is past the stage where its form is signed.');
-                }
-                // Never an old path: earlier scans stay on disk.
-                $path = $this->handleFileUpload($request, 'file', null, 'documents/'.DocumentPrinter::fileName($document->document_no).'/signed');
-                $document->update([
-                    'signed_status' => 'uploaded', 'signed_file_path' => $path, 'signed_uploaded_by' => $request->user()->id,
-                    'signed_uploaded_at' => now(), 'signed_reviewed_by' => null, 'signed_reviewed_at' => null, 'signed_remarks' => null,
-                ]);
-
-                return $document;
-            });
+            $source = $request->file('file')->getRealPath();
+            $hash = hash_file('sha256', $source);
+            $named = $codes->identify($source)['document'];
+            if ($named && $named->id !== $document->id) {
+                throw new RuleException('The code on this scan is of document :no.', 'file', 422, ['no' => $named->document_no]);
+            }
+            $document = $copies->attach($document, $request->user()->id, fn (GeneratedDocument $locked) => $this->handleFileUpload($request, 'file', null, SignedCopies::folder($locked)));
             $this->logActivity('UPLOAD', 'Document', "Uploaded the signed copy of {$document->document_no}", [
                 'document_id' => $document->id, 'path' => $document->signed_file_path, 'sha256' => $hash,
             ]);

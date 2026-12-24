@@ -40,6 +40,8 @@ class LoanCycle extends ApprovalCycle
     protected function requirements(Model $record, string $step): void
     {
         $this->requireActiveMember($record->member);
+        // Every step, under the loan's lock: the written-off balance and the group are read again each time.
+        app(LoanEligibility::class)->assertLoanMayProceed($record);
         if ($step === 'submit') {
             $this->requireWitnesses($record);
             $this->requireSignedForm($record, mustBeVerified: (bool) Setting::get('loan.submit_requires_verified_copy', $record->branch_id));

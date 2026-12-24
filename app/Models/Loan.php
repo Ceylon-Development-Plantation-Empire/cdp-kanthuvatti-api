@@ -2,10 +2,10 @@
 
 namespace App\Models;
 
+use App\Support\Status;
 use Brick\Math\BigDecimal;
 use Brick\Math\RoundingMode;
 use Illuminate\Database\Eloquent\Casts\Attribute;
-use App\Support\Status;
 use Illuminate\Database\Eloquent\Model;
 
 class Loan extends Model
@@ -17,6 +17,7 @@ class Loan extends Model
         'rate_override_reason', 'rate_override_by', 'payout_mode', 'payout_reference', 'created_by',
         'scaling_factor', 'rounding_unit', 'fee_type', 'base_fee', 'gst_treatment', 'gst_rate', 'gst_amount', 'total_fee',
         'net_disbursement', 'total_interest', 'total_repayment', 'total_customer_cost',
+        'loan_type_id', 'loan_product_id', 'product_snapshot',
     ];
 
     protected $hidden = ['open_marker'];
@@ -80,7 +81,8 @@ class Loan extends Model
     }
 
     protected $casts = [
-        'principal' => 'decimal:2', 'interest_rate' => 'decimal:4',
+        'product_snapshot' => 'array',
+        'principal' => 'decimal:2', 'interest_rate' => 'decimal:6',
         'fee_rate' => 'decimal:6', 'loan_date' => 'date:Y-m-d', 'scaling_factor' => 'decimal:8', 'rounding_unit' => 'decimal:2',
         'base_fee' => 'decimal:2', 'gst_rate' => 'decimal:2', 'gst_amount' => 'decimal:2', 'total_fee' => 'decimal:2',
         'net_disbursement' => 'decimal:2', 'total_interest' => 'decimal:2', 'total_repayment' => 'decimal:2', 'total_customer_cost' => 'decimal:2',

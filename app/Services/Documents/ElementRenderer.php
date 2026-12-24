@@ -13,18 +13,21 @@ class ElementRenderer
 {
     /**
      * @param  array<string, mixed>  $data  see DocumentData
-     * @param  array{document_no?: string, printed_at?: string}  $context  what the document number and time tokens print
+     * @param  array{document_no?: string, printed_at?: string, scan_code?: string}  $context  what the document number and time tokens print
      */
     public function html(array $layout, array $data, string $locale, array $context = []): string
     {
         $style = $layout['style'] ?? [];
-        $this->base = (float) ($style['base_size'] ?? 10);
-        $this->line = (float) ($style['border_width'] ?? 0.25);
-        $this->ink = Catalog::PALETTE[$style['border_color'] ?? 'black'];
+        $this->palette = Catalog::palette();
+        $this->base = (float) ($style['base_size'] ?? Catalog::DEFAULTS['base_size']);
+        $this->line = (float) ($style['border_width'] ?? Catalog::DEFAULTS['border_width']);
+        $this->ink = $this->colour($style['border_color'] ?? 'black');
         $this->data = $data;
         $this->locale = $locale;
         $this->documentNo = $context['document_no'] ?? '';
+        $this->scanCode = $context['scan_code'] ?? $this->documentNo;
         $latin = config('documents.font_latin');
+        $layout['elements'] = array_values(array_filter($layout['elements'], fn (array $e) => $this->shown($e)));
 
         // A table with rows from the data goes on to further pages when the rows do not fit: each table of a
         // source takes the next stretch of rows, so two side-by-side tables of 20 hold 40 rows a page.
@@ -56,9 +59,40 @@ class ElementRenderer
         return $html;
     }
 
+    /**
+     * "Show only if", decided here on the record's own values. A preview with sample data has no record,
+     * so it shows every element.
+     */
+    private function shown(array $e): bool
+    {
+        $condition = $e['show_if'] ?? null;
+        if ($condition === null || ! isset($this->data['raw'])) {
+            return true;
+        }
+        $actual = trim((string) ($this->data['raw'][$condition['field']] ?? ''));
+        $wanted = trim((string) ($condition['value'] ?? ''));
+        $same = is_numeric($actual) && is_numeric($wanted) ? (float) $actual === (float) $wanted : mb_strtolower($actual) === mb_strtolower($wanted);
+
+        return match ($condition['operator']) {
+            'equals' => $same,
+            'not_equals' => ! $same,
+            'is_empty' => $actual === '',
+            'is_not_empty' => $actual !== '',
+        };
+    }
+
+    private array $palette = [];
+
+    private function colour(string $name): string
+    {
+        return $this->palette[$name] ?? '#000000';
+    }
+
     private int $page = 0;
 
     private string $documentNo = '';
+
+    private string $scanCode = '';
 
     /** @var array<string, int> rows a page holds, by data source */
     private array $stride = [];
@@ -66,7 +100,7 @@ class ElementRenderer
     /** Rows of data a table has room for. */
     private function fit(array $e): int
     {
-        $rowH = (float) ($e['row_height'] ?? 6);
+        $rowH = (float) ($e['row_height'] ?? Catalog::DEFAULTS['row_height']);
 
         return max(1, (int) floor(($e['h'] + 0.01) / $rowH) - (($e['show_header'] ?? true) ? 1 : 0));
     }
@@ -105,13 +139,13 @@ class ElementRenderer
     private function box(array $e, string $inner, bool $text, bool $border = false): string
     {
         $bw = $this->borderWidth($e, $border);
-        $pad = (float) ($e['padding'] ?? ($text ? 0.8 : 0));
+        $pad = (float) ($e['padding'] ?? ($text ? Catalog::DEFAULTS['padding']['text'] : 0));
         $w = max(0.1, $e['w'] - 2 * $bw - 2 * $pad);
         $h = max(0.1, $e['h'] - 2 * $bw - 2 * $pad);
         $css = $this->place($e['x'], $e['y'], $w, $h)
             .($bw > 0 ? "border: {$bw}mm solid {$this->ink};" : '')
             .($pad > 0 ? "padding: {$pad}mm;" : '')
-            .(isset($e['fill']) ? 'background-color: '.Catalog::PALETTE[$e['fill']].';' : '');
+            .(isset($e['fill']) ? 'background-color: '.$this->colour($e['fill']).';' : '');
         $valign = $e['valign'] ?? 'top';
         if ($valign !== 'top' && $text) {
             return "<div style=\"{$css}\">".$this->aligned($inner, $w, $h, $valign, $e['align'] ?? 'left', (float) ($e['size'] ?? $this->base), $this->type($e), (float) ($e['line_height'] ?? 1.3)).'</div>';
@@ -161,7 +195,7 @@ class ElementRenderer
             empty($e['italic']) ? null : 'font-style: italic;',
             empty($e['underline']) ? null : 'text-decoration: underline;',
             isset($e['align']) ? "text-align: {$e['align']};" : null,
-            isset($e['color']) ? 'color: '.Catalog::PALETTE[$e['color']].';' : null,
+            isset($e['color']) ? 'color: '.$this->colour($e['color']).';' : null,
             isset($e['line_height']) ? "line-height: {$e['line_height']};" : null,
         ]));
     }
@@ -169,7 +203,7 @@ class ElementRenderer
     private function lineElement(array $e): string
     {
         $bw = max(0.05, (float) ($e['border_width'] ?? $this->line));
-        $colour = isset($e['color']) ? Catalog::PALETTE[$e['color']] : $this->ink;
+        $colour = isset($e['color']) ? $this->colour($e['color']) : $this->ink;
         // A rule is a thin filled bar: the writer cannot place a box of no height.
         if ($e['h'] > $e['w']) {
             return '<div style="position: absolute; left: '.($e['x'] - $bw / 2).'mm; top: '.$e['y'].'mm; width: '.$bw.'mm; height: '.$e['h']."mm; background-color: {$colour};\"></div>";
@@ -216,12 +250,12 @@ class ElementRenderer
         return '<div style="'.$this->place($x, $e['y'], $w, $h).'"><img src="'.e($path).'" style="width: '.$w.'mm; height: '.$h.'mm;" /></div>';
     }
 
-    /** The document number as a QR code, to match a scanned form to its record. */
+    /** The form's QR code: scanned, it opens the record; uploaded, it matches the scan to the form. */
     private function qr(array $e): string
     {
         $side = min($e['w'], $e['h']);
 
-        return '<div style="'.$this->place($e['x'], $e['y'], $e['w'], $e['h']).'"><barcode code="'.e($this->documentNo).'" type="QR" size="'.round($side / 29.6, 3).'" error="M" disableborder="1" /></div>';
+        return '<div style="'.$this->place($e['x'], $e['y'], $e['w'], $e['h']).'"><barcode code="'.e($this->scanCode).'" type="QR" size="'.round($side / 25, 3).'" error="M" disableborder="1" /></div>';
     }
 
     /**
@@ -233,7 +267,7 @@ class ElementRenderer
         $columns = $e['columns'];
         $total = array_sum(array_column($columns, 'width')) ?: 1;
         $source = is_string($e['rows']);
-        $rowH = (float) ($e['row_height'] ?? 6);
+        $rowH = (float) ($e['row_height'] ?? Catalog::DEFAULTS['row_height']);
         $borders = $e['borders'] ?? 'all';
         $header = $e['show_header'] ?? true;
         $valign = $e['valign'] ?? 'middle';
@@ -284,7 +318,7 @@ class ElementRenderer
                 $font = $this->type(['size' => $cell['size'] ?? $e['size'] ?? null, 'bold' => $cell['bold'] ?? false, 'color' => $e['color'] ?? null, 'italic' => $e['italic'] ?? null, 'underline' => $e['underline'] ?? null]);
                 $inner = $this->aligned($cell['t'], $iw, $ih, $valign, $align, (float) ($cell['size'] ?? $e['size'] ?? $this->base), '', 1.3);
                 $html .= '<div style="'.$this->place($x, $y, $iw, $ih).'padding: 0.4mm 1mm;'.$css.$font."text-align: {$align};"
-                    .($fill ? 'background-color: '.Catalog::PALETTE[$fill].';' : '').'">'.$inner.'</div>';
+                    .($fill ? 'background-color: '.$this->colour($fill).';' : '').'">'.$inner.'</div>';
                 $x += $w;
             }
             $y += $row['h'];

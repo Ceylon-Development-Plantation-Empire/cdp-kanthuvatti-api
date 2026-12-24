@@ -8,6 +8,9 @@ use Spatie\Permission\Models\Role;
 
 class PermissionsSeeder extends Seeder
 {
+    /** Permissions no role receives just because it exists. */
+    private const NOT_AUTOMATIC = ['Loan Written Off Override', 'Loan Product Default Override'];
+
     /**
      * Run the database seeds.
      */
@@ -151,6 +154,7 @@ class PermissionsSeeder extends Seeder
             ['name' => 'Group Loan Create', 'group_name' => 'Group Loan Management Permissions'],
             ['name' => 'Group Loan Delete', 'group_name' => 'Group Loan Management Permissions'],
             ['name' => 'Loan Rate Above Max', 'group_name' => 'Loan Management Permissions'],
+            ['name' => 'Loan Written Off Override', 'group_name' => 'Loan Management Permissions'],
             ['name' => 'Document Template Index', 'group_name' => 'Document Template Management Permissions'],
             ['name' => 'Document Template Create', 'group_name' => 'Document Template Management Permissions'],
             ['name' => 'Document Template Update', 'group_name' => 'Document Template Management Permissions'],
@@ -183,6 +187,18 @@ class PermissionsSeeder extends Seeder
             ['name' => 'Centre Delete', 'group_name' => 'Centre Management Permissions'],
             ['name' => 'Centre Toggle Status', 'group_name' => 'Centre Management Permissions'],
             ['name' => 'Centre Change Leader', 'group_name' => 'Centre Management Permissions'],
+
+            /* Member Group Category Management */
+            ['name' => 'Member Group Category Index', 'group_name' => 'Member Group Category Management Permissions'],
+            ['name' => 'Member Group Category Create', 'group_name' => 'Member Group Category Management Permissions'],
+            ['name' => 'Member Group Category Update', 'group_name' => 'Member Group Category Management Permissions'],
+            ['name' => 'Member Group Category Delete', 'group_name' => 'Member Group Category Management Permissions'],
+            ['name' => 'Member Group Category Toggle Status', 'group_name' => 'Member Group Category Management Permissions'],
+            ['name' => 'Member Transfer', 'group_name' => 'Member Management Permissions'],
+
+            /* Member Group Report */
+            ['name' => 'Member Group Report Index', 'group_name' => 'Member Group Report Management Permissions'],
+            ['name' => 'Member Group Report Export', 'group_name' => 'Member Group Report Management Permissions'],
 
             /* Member Group Management */
             ['name' => 'Member Group Index', 'group_name' => 'Member Group Management Permissions'],
@@ -289,6 +305,38 @@ class PermissionsSeeder extends Seeder
             /* Rejection Report */
             ['name' => 'Rejection Report Index', 'group_name' => 'Rejection Report Management Permissions'],
             ['name' => 'Rejection Report Export', 'group_name' => 'Rejection Report Management Permissions'],
+
+            /* Loan Types and Loan Products */
+            ['name' => 'Loan Type Index', 'group_name' => 'Loan Type Management Permissions'],
+            ['name' => 'Loan Type Create', 'group_name' => 'Loan Type Management Permissions'],
+            ['name' => 'Loan Type Update', 'group_name' => 'Loan Type Management Permissions'],
+            ['name' => 'Loan Type Toggle Status', 'group_name' => 'Loan Type Management Permissions'],
+            ['name' => 'Loan Type Delete', 'group_name' => 'Loan Type Management Permissions'],
+
+            ['name' => 'Loan Product Index', 'group_name' => 'Loan Product Management Permissions'],
+            ['name' => 'Loan Product Create', 'group_name' => 'Loan Product Management Permissions'],
+            ['name' => 'Loan Product Update', 'group_name' => 'Loan Product Management Permissions'],
+            ['name' => 'Loan Product Toggle Status', 'group_name' => 'Loan Product Management Permissions'],
+            ['name' => 'Loan Product Delete', 'group_name' => 'Loan Product Management Permissions'],
+            ['name' => 'Loan Product Default Override', 'group_name' => 'Loan Management Permissions'],
+            ['name' => 'Loan Extension Request', 'group_name' => 'Loan Management Permissions'],
+            ['name' => 'Loan Extension Approve', 'group_name' => 'Loan Management Permissions'],
+
+            ['name' => 'Member Group View Leader', 'group_name' => 'Member Group Management Permissions'],
+            ['name' => 'Member Group Leader History', 'group_name' => 'Member Group Management Permissions'],
+            ['name' => 'Member Group Assign Leader', 'group_name' => 'Member Group Management Permissions'],
+            ['name' => 'Member Group Assign Vice Leader', 'group_name' => 'Member Group Management Permissions'],
+            ['name' => 'Member Group Change Vice Leader', 'group_name' => 'Member Group Management Permissions'],
+
+            ['name' => 'Extension Plan Index', 'group_name' => 'Extension Plan Management Permissions'],
+            ['name' => 'Extension Plan Create', 'group_name' => 'Extension Plan Management Permissions'],
+            ['name' => 'Extension Plan Update', 'group_name' => 'Extension Plan Management Permissions'],
+            ['name' => 'Extension Plan Toggle Status', 'group_name' => 'Extension Plan Management Permissions'],
+
+            ['name' => 'Password Change Request Create', 'group_name' => 'Password Change Request Permissions'],
+            ['name' => 'Password Change Request Index', 'group_name' => 'Password Change Request Permissions'],
+            ['name' => 'Password Change Request Approve', 'group_name' => 'Password Change Request Permissions'],
+            ['name' => 'Password Change Request Reject', 'group_name' => 'Password Change Request Permissions'],
         ];
 
         foreach ($permissions as $permission) {
@@ -302,6 +350,10 @@ class PermissionsSeeder extends Seeder
         $role = Role::firstOrCreate(['guard_name' => 'api', 'name' => 'Super Admin']);
 
         $allPermissions = Permission::all();
+        // Not every permission: the written-off override goes only to the roles an administrator gives it to.
+        // Where Super Admin already holds it, it keeps it.
+        $held = $role->permissions->pluck('name');
+        $allPermissions = $allPermissions->filter(fn ($p) => ! in_array($p->name, self::NOT_AUTOMATIC, true) || $held->contains($p->name));
         $role->syncPermissions($allPermissions);
 
         // Kanthuvatti seeders. DatabaseSeeder is a kit file, so they are started here.

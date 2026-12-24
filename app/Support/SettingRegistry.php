@@ -27,6 +27,14 @@ class SettingRegistry
             'loan.fee_amount_ceiling' => [2000, ['numeric', 'min:0', 'max:999999999']],
             'tax.gst_rate' => [18, ['numeric', 'between:0,100']],
             'loan.submit_requires_verified_copy' => [true, ['boolean']],
+            // Off until products are set up: a loan may then be entered without one.
+            'loan.product_required' => [false, ['boolean']],
+            // 0 = no limit on how many times one loan may be extended.
+            'extension.max_cycles' => [0, ['integer', 'between:0,100']],
+            // Off: the person who asked for an extension cannot also approve it.
+            'extension.requester_may_approve' => [false, ['boolean']],
+            // What an extension does with instalments already missed, unless the request chooses otherwise.
+            'extension.missed_payment_method' => ['overdue', ['in:carry_forward,recalculate,overdue']],
             'loan.witnesses_min' => [0, ['integer', 'between:0,20']],
             'loan.witnesses_max' => [2, ['integer', 'between:0,20']],
             'loan.backdate_max_days' => [0, ['integer', 'between:0,3650']], // 0 = no backdating
@@ -37,7 +45,7 @@ class SettingRegistry
             'credit.initial_score' => [70, ['integer', 'between:0,100']],
             'auth.max_failed_attempts' => [5, ['integer', 'between:1,100']],
             'auth.lock_minutes' => [15, ['integer', 'between:1,10080']],
-            'leadership.roles' => [['leader', 'secretary', 'treasurer', 'centre_leader'], ['array', 'min:1'], $word],
+            'leadership.roles' => [['leader', 'vice_leader', 'secretary', 'treasurer', 'centre_leader'], ['array', 'min:1'], $word],
             'lookup.marital_statuses' => [['married', 'unmarried', 'widowed', 'divorced', 'separated'], ['array', 'min:1'], $word],
             // A husband's name is asked for, and required, only for these marital statuses.
             'member.husband_required_for' => [['married'], ['array'], $word],

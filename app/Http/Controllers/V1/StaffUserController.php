@@ -109,6 +109,11 @@ class StaffUserController extends UserController
         $user = User::find($id);
         $type = $data['user_type'] ?? $user?->user_type;
 
+        // Your own password changes by request only; this route would be a way round that.
+        if (isset($data['password']) && $user?->id === auth('api')->id()) {
+            return response()->json(['status' => 'error', 'message' => 'Ask for a password change instead'], 403);
+        }
+
         if (! $user || $type !== 'staff') {
             $response = $this->refuseIdNumber($data) ?? parent::update($request, $id);
             if ($user && isset($data['password']) && $response->getStatusCode() === 200) {
