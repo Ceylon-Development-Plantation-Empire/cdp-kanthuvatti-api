@@ -2,6 +2,7 @@
 
 namespace App\Services\Reports;
 
+use App\Models\Member;
 use App\Models\Setting;
 use App\Services\PaymentService;
 use Brick\Math\BigDecimal;
@@ -20,6 +21,8 @@ class ReportService
     public const REPORTS = [
         'disbursements' => 'Disbursement', 'collections' => 'Collection', 'arrears' => 'Arrears', 'portfolio' => 'Portfolio',
         'fees' => 'Fee', 'write-offs' => 'Write Off', 'rejections' => 'Rejection',
+        'member-groups' => 'Member Group',
+        'memberships' => 'Member Group', 'transfers' => 'Member Group',
     ];
 
     private const PARTS = ['principal', 'interest', 'fee'];
@@ -35,6 +38,9 @@ class ReportService
             'fees' => $this->fees($filters),
             'write-offs' => $this->writeOffs($filters),
             'rejections' => $this->rejections($filters),
+            'member-groups' => $this->memberGroups($filters),
+            'memberships' => $this->memberships($filters),
+            'transfers' => $this->transfers($filters),
         };
         $totals = ['rows' => count($rows)];
         foreach ($sums as $column) {
@@ -252,6 +258,68 @@ class ReportService
         ])->values()->all();
 
         return [$columns, $rows, []];
+    }
+
+    /** Each group's members as they are now. Dates do not narrow it. */
+    private function memberGroups(ReportFilters $filters): array
+    {
+        $rows = $filters->apply(DB::table('member_groups as g')->join('centres as c', 'c.id', '=', 'g.centre_id'))
+            ->leftJoin('member_group_categories as k', 'k.id', '=', 'g.category_id')
+            ->join('members as m', fn ($j) => $j->on('m.member_group_id', '=', 'g.id')->whereNull('m.deleted_at')->whereNotIn('m.status', Member::GONE))
+            ->leftJoin('memberships as l', fn ($j) => $j->on('l.member_id', '=', 'm.id')->on('l.member_group_id', '=', 'g.id')
+                ->whereNull('l.to_date')->whereIn('l.role', ['leader', 'vice_leader']))
+            ->orderBy('k.name')->orderBy('g.code')->orderBy('m.member_no')
+            ->get(['k.name as category', 'g.id as group_id', 'g.code as group', 'g.name as group_name', 'c.code as centre',
+                'm.member_no', 'm.name_ta as member_name', 'l.role as leadership', 'm.status']);
+        $counts = $rows->countBy('group_id');
+
+        $columns = ['category', 'group', 'group_name', 'centre', 'group_members', 'member_no', 'member_name', 'leadership', 'status'];
+
+        return [$columns, $rows->map(fn (object $row) => [
+            'category' => (string) $row->category, 'group' => $row->group, 'group_name' => (string) $row->group_name, 'centre' => $row->centre,
+            'group_members' => (string) $counts[$row->group_id], 'member_no' => (string) $row->member_no,
+            'member_name' => (string) $row->member_name, 'leadership' => (string) $row->leadership, 'status' => (string) $row->status,
+        ])->all(), []];
+    }
+
+    /** Every group spell and leader term that touches the period. */
+    private function memberships(ReportFilters $filters): array
+    {
+        $rows = $this->spells($filters)
+            ->where('s.from_date', '<=', $filters->to)
+            ->where(fn (Builder $q) => $q->whereNull('s.to_date')->orWhere('s.to_date', '>=', $filters->from))
+            ->orderBy('m.member_no')->orderBy('s.from_date')->orderBy('s.id')
+            ->get(['m.member_no', 'm.name_ta as member_name', 'g.code as group', 'c.code as centre', 's.role', 's.from_date', 's.to_date', 's.reason', 'u.name as changed_by']);
+
+        return [
+            ['member_no', 'member_name', 'group', 'centre', 'role', 'from_date', 'to_date', 'reason', 'changed_by'],
+            $rows->map(fn (object $row) => array_map('strval', (array) $row))->all(), [],
+        ];
+    }
+
+    /** Moves from one group to another in the period. The filters narrow by the group moved to. */
+    private function transfers(ReportFilters $filters): array
+    {
+        $rows = $this->spells($filters)->where('s.role', 'member')->whereBetween('s.from_date', [$filters->from, $filters->to])
+            ->join('memberships as o', fn ($j) => $j->on('o.id', '=', DB::raw(
+                "(select max(e.id) from memberships e where e.member_id = s.member_id and e.role = 'member' and e.id < s.id)",
+            )))
+            ->join('member_groups as f', 'f.id', '=', 'o.member_group_id')
+            ->whereColumn('o.member_group_id', '!=', 's.member_group_id')
+            ->orderBy('s.from_date')->orderBy('s.id')
+            ->get(['s.from_date as date', 'm.member_no', 'm.name_ta as member_name', 'f.code as from_group', 'g.code as to_group', 's.reason', 'u.name as changed_by']);
+
+        return [
+            ['date', 'member_no', 'member_name', 'from_group', 'to_group', 'reason', 'changed_by'],
+            $rows->map(fn (object $row) => array_map('strval', (array) $row))->all(), [],
+        ];
+    }
+
+    private function spells(ReportFilters $filters): Builder
+    {
+        return $filters->apply(DB::table('memberships as s')->join('members as m', 'm.id', '=', 's.member_id')
+            ->join('member_groups as g', 'g.id', '=', 's.member_group_id')->join('centres as c', 'c.id', '=', 'g.centre_id'))
+            ->leftJoin('users as u', 'u.id', '=', 's.changed_by')->whereNull('m.deleted_at');
     }
 
     /** Loans as l with their member m, group g and centre c, narrowed by the filters. */

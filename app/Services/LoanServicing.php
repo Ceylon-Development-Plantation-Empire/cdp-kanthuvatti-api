@@ -102,7 +102,11 @@ class LoanServicing
      */
     public function close(Loan $loan, ?string $amount, string $reason, User $user): Loan
     {
-        return DB::transaction(function () use ($loan, $amount, $reason, $user) {
+        $shared = SharedShares::lockable($loan->group_loan_id);
+
+        return DB::transaction(function () use ($loan, $amount, $reason, $user, $shared) {
+            PaymentService::lockMembers([$loan->member_id]);
+            SharedShares::lock($shared);
             $loan = $this->running($loan, 'closed');
             $date = Backdate::today();
             if ($amount !== null && PaymentService::money($amount)->isGreaterThan(0)) {

@@ -28,6 +28,10 @@ class AccountController extends Controller implements HasMiddleware
     {
         try {
             $user = auth('api')->user();
+            // Direct change is only for replacing a temporary password. Anything else is a request.
+            if (! $user->must_change_password) {
+                return response()->json(['status' => 'error', 'message' => 'Ask for a password change instead'], 403);
+            }
             if (! Hash::check($request->validated('current_password'), $user->password)) {
                 return response()->json(['status' => 'error', 'message' => 'Current password is incorrect'], 422);
             }

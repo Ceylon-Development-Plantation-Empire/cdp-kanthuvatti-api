@@ -16,6 +16,7 @@ final readonly class ReportFilters
         public ?int $territoryId,
         public ?int $centreId,
         public ?int $groupId,
+        public ?int $categoryId,
         private ?array $territories,
     ) {}
 
@@ -31,6 +32,7 @@ final readonly class ReportFilters
             $territory,
             isset($input['centre_id']) ? (int) $input['centre_id'] : null,
             isset($input['member_group_id']) ? (int) $input['member_group_id'] : null,
+            isset($input['member_group_category_id']) ? (int) $input['member_group_category_id'] : null,
             $territory ? self::below($territory) : null,
         );
     }
@@ -41,7 +43,8 @@ final readonly class ReportFilters
         return $query
             ->when($this->territories, fn (Builder $q) => $q->whereIn("{$centre}.territory_id", $this->territories))
             ->when($this->centreId, fn (Builder $q) => $q->where("{$centre}.id", $this->centreId))
-            ->when($this->groupId, fn (Builder $q) => $q->where("{$group}.id", $this->groupId));
+            ->when($this->groupId, fn (Builder $q) => $q->where("{$group}.id", $this->groupId))
+            ->when($this->categoryId, fn (Builder $q) => $q->where("{$group}.category_id", $this->categoryId));
     }
 
     /** The first and last instant of the period in India, as the database stores times. */
@@ -58,6 +61,7 @@ final readonly class ReportFilters
         return [
             'from' => $this->from, 'to' => $this->to, 'territory_id' => $this->territoryId,
             'centre_id' => $this->centreId, 'member_group_id' => $this->groupId,
+            'member_group_category_id' => $this->categoryId,
         ];
     }
 

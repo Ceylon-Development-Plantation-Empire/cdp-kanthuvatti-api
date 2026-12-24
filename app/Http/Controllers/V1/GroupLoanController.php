@@ -10,19 +10,22 @@ use App\Http\Requests\CreateGroupLoanRequest;
 use App\Http\Requests\DisburseLoanRequest;
 use App\Http\Requests\PreviewGroupLoanRequest;
 use App\Http\Requests\ReasonRequest;
+use App\Http\Requests\WrittenOffOverrideRequest;
 use App\Models\ApprovalLevel;
 use App\Models\GroupLoan;
 use App\Models\Loan;
 use App\Services\ApplicationHistory;
 use App\Services\GroupLoanService;
 use App\Services\LoanCycle;
+use App\Services\LoanEligibility;
 use App\Services\LoanService;
-use App\Traits\ActivityLogTrait;
 use App\Support\Status;
+use App\Traits\ActivityLogTrait;
 use Brick\Math\BigDecimal;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controllers\HasMiddleware;
 use Illuminate\Routing\Controllers\Middleware;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 
 class GroupLoanController extends Controller implements HasMiddleware
@@ -68,7 +71,7 @@ class GroupLoanController extends Controller implements HasMiddleware
             if ($request->filled('search')) {
                 $query->where('group_loan_no', 'like', "%{$request->search}%");
             }
-            $groupLoans = $query->with(['memberGroup:id,code,name', 'creator:id,name', 'loans.events.user'])->withCount('loans')
+            $groupLoans = $query->with(['memberGroup:id,code,name', 'creator:id,name', 'loans.events.user'])->withCount('loans')->withSum('loans', 'principal')
                 ->orderByDesc('id')->paginate(min($request->integer('per_page', 15), 100));
             $groupLoans->getCollection()->each(function (GroupLoan $groupLoan) use ($cycle) {
                 $this->stage($groupLoan, $cycle);
@@ -94,11 +97,23 @@ class GroupLoanController extends Controller implements HasMiddleware
         try {
             $data = $request->validated();
             $groups->group($data);
-            ['snapshot' => $each] = $loans->terms(['principal' => $data['amount_per_member']] + $data, 'group');
-            $members = count($data['member_ids']);
-            $total = fn (string $key) => (string) BigDecimal::of($each[$key])->multipliedBy($members)->toScale(2);
+            // One working per different amount: separate loans have one, a shared loan one per share size.
+            $amounts = $groups->amounts($data);
+            $worked = [];
+            foreach ($amounts as $amount) {
+                $worked[$amount] ??= $loans->terms(['principal' => $amount] + $data, 'group', $request->user())['snapshot'];
+            }
+            $total = fn (string $key) => (string) array_reduce($amounts, fn (BigDecimal $sum, string $amount) => $sum->plus($worked[$amount][$key]), BigDecimal::of('0.00'))->toScale(2);
+            $shared = ($data['structure'] ?? 'separate') === 'shared';
 
-            return response()->json(['status' => 'success', 'message' => 'Group loan calculated successfully', 'data' => ['members' => $members, 'per_member' => $each, 'totals' => collect(['principal', 'total_interest', 'fee', 'gst', 'total_charges', 'net_disbursement', 'total_repayment', 'total_customer_cost'])->mapWithKeys(fn (string $key) => [$key => $total($key)])]], 200);
+            return response()->json(['status' => 'success', 'message' => 'Group loan calculated successfully', 'data' => [
+                'members' => count($amounts),
+                'per_member' => $shared ? null : reset($worked),
+                'shares' => $shared ? collect($amounts)->map(fn (string $amount, int $memberId) => ['member_id' => $memberId]
+                    + Arr::only($worked[$amount], ['principal', 'total_interest', 'total_charges', 'net_disbursement', 'total_repayment']))->values() : null,
+                'totals' => collect(['principal', 'total_interest', 'fee', 'gst', 'total_charges', 'net_disbursement', 'total_repayment', 'total_customer_cost'])
+                    ->mapWithKeys(fn (string $key) => [$key => $total($key)]),
+            ]], 200);
         } catch (LoanTermsException $e) {
             return (new RuleException($e->getMessage(), $e->field, $e->status, $e->replace))->respond();
         } catch (RuleException $e) {
@@ -134,14 +149,14 @@ class GroupLoanController extends Controller implements HasMiddleware
     }
 
     /** One reason for the whole group loan; a record for each member and each earlier written-off loan. */
-    public function writtenOffOverride(\App\Http\Requests\WrittenOffOverrideRequest $request, string $id, \App\Services\LoanEligibility $eligibility, LoanCycle $cycle)
+    public function writtenOffOverride(WrittenOffOverrideRequest $request, string $id, LoanEligibility $eligibility, LoanCycle $cycle)
     {
         try {
             $groupLoan = GroupLoan::find($id);
             if (! $groupLoan) {
                 return response()->json(['status' => 'error', 'message' => 'Group loan not found'], 404);
             }
-            \Illuminate\Support\Facades\DB::transaction(fn () => $eligibility->grantGroup($groupLoan, $request->user(), $request->validated('reason')), 3); // a deadlock victim runs again, whole
+            DB::transaction(fn () => $eligibility->grantGroup($groupLoan, $request->user(), $request->validated('reason')), 3); // a deadlock victim runs again, whole
 
             return response()->json(['status' => 'success', 'message' => 'Written-off override approved successfully', 'data' => $this->present($groupLoan->fresh(), $cycle)], 200);
         } catch (RuleException $e) {
@@ -450,7 +465,7 @@ class GroupLoanController extends Controller implements HasMiddleware
         $groupLoan->load(['memberGroup.centre:id,branch_id,code,name,meeting_day', 'plan:id,code,name', 'creator:id,name', 'loans.member', 'loans.events.user']);
         $this->stage($groupLoan, $cycle);
         $history = app(ApplicationHistory::class);
-        $eligibility = app(\App\Services\LoanEligibility::class);
+        $eligibility = app(LoanEligibility::class);
         $groupLoan->loans->each(function (Loan $loan) use ($history, $eligibility) {
             $loan->setAttribute('eligibility', $eligibility->summary($loan, request()->user()));
             $loan->setAttribute('previous_rejected_loans', $history->loans($loan));

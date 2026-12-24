@@ -8,6 +8,7 @@ use App\Http\Requests\CreateMemberRequest;
 use App\Http\Requests\ExitGroupRequest;
 use App\Http\Requests\ReasonRequest;
 use App\Http\Requests\RiskFlagRequest;
+use App\Http\Requests\TransferMemberRequest;
 use App\Http\Requests\UpdateMemberRequest;
 use App\Models\ApprovalLevel;
 use App\Models\Member;
@@ -15,17 +16,20 @@ use App\Models\MemberGroup;
 use App\Services\ApplicationHistory;
 use App\Services\CustomValues;
 use App\Services\LeadershipService;
+use App\Services\LoanEligibility;
 use App\Services\MemberCycle;
 use App\Services\MemberRules;
 use App\Services\NumberGenerator;
 use App\Services\RepaymentRecord;
 use App\Support\SensitiveValue;
-use App\Traits\ActivityLogTrait;
 use App\Support\Status;
+use App\Traits\ActivityLogTrait;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Routing\Controllers\HasMiddleware;
 use Illuminate\Routing\Controllers\Middleware;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 class MemberController extends Controller implements HasMiddleware
 {
@@ -34,6 +38,7 @@ class MemberController extends Controller implements HasMiddleware
     public static function middleware(): array
     {
         return [
+            new Middleware('permission:Member Transfer', only: ['transfer']),
             new Middleware('permission:Member Index', only: ['index', 'show', 'getMemberList', 'events', 'previousApplications', 'repaymentRecord']),
             new Middleware('permission:Member Create', only: ['store']),
             new Middleware('permission:Member Update', only: ['update', 'riskFlag']),
@@ -61,7 +66,11 @@ class MemberController extends Controller implements HasMiddleware
     public function index(Request $request, CustomValues $custom, MemberCycle $cycle)
     {
         try {
-            $query = Member::query();
+            // Deleted members are listed only for whoever may restore them.
+            if ($request->boolean('trashed') && ! $request->user()->can('Member Restore')) {
+                return response()->json(['status' => 'error', 'message' => 'You do not have permission to see deleted members'], 403);
+            }
+            $query = $request->boolean('trashed') ? Member::onlyTrashed() : Member::query();
             foreach (['status', 'member_group_id', 'risk_flag'] as $column) {
                 if ($request->filled($column)) {
                     $query->where($column, $request->input($column));
@@ -105,13 +114,13 @@ class MemberController extends Controller implements HasMiddleware
         }
     }
 
-    /** @return \Illuminate\Pagination\LengthAwarePaginator<int, Member> */
+    /** @return LengthAwarePaginator<int, Member> */
     private function waitingForMe($records, Request $request, MemberCycle $cycle, int $perPage)
     {
         $mine = $records->filter(fn (Member $member) => ($step = $cycle->summary($member)['waiting_for']) && $request->user()->can($step))->values();
         $page = max(1, $request->integer('page', 1));
 
-        return new \Illuminate\Pagination\LengthAwarePaginator($mine->forPage($page, $perPage)->values(), $mine->count(), $perPage, $page, ['path' => $request->url()]);
+        return new LengthAwarePaginator($mine->forPage($page, $perPage)->values(), $mine->count(), $perPage, $page, ['path' => $request->url()]);
     }
 
     public function store(CreateMemberRequest $request, CustomValues $custom, MemberCycle $cycle, NumberGenerator $numbers)
@@ -119,6 +128,7 @@ class MemberController extends Controller implements HasMiddleware
         try {
             $data = $request->validated();
             $member = DB::transaction(function () use ($data, $request, $custom, $numbers) {
+                MemberGroup::holdForJoin((int) $data['member_group_id']);
                 $branchId = MemberGroup::with('centre')->findOrFail($data['member_group_id'])->centre->branch_id;
                 do {
                     $memberNo = $numbers->next('member', $branchId);
@@ -172,6 +182,10 @@ class MemberController extends Controller implements HasMiddleware
                 throw new RuleException("A {$member->status} member cannot be changed.");
             }
             $data = $request->validated();
+            // Moving an established member is its own permission-controlled action, with a reason.
+            if (isset($data['member_group_id']) && (int) $data['member_group_id'] !== $member->member_group_id && $member->status !== 'forming') {
+                throw new RuleException('Use Transfer to move this member to another group.', 'member_group_id');
+            }
             DB::transaction(function () use ($member, $data, $request, $custom) {
                 $member->update($data);
                 $custom->save('member', $member, $request->input('custom_fields'), $request->user()->id);
@@ -210,7 +224,7 @@ class MemberController extends Controller implements HasMiddleware
             DB::transaction(function () use ($member, $leadership) {
                 // The member row first, as loan creation does: a loan cannot be made while this checks.
                 $member = Member::lockForUpdate()->findOrFail($member->id);
-                app(\App\Services\LoanEligibility::class)->assertCanLeaveService($member, 'delete');
+                app(LoanEligibility::class)->assertCanLeaveService($member, 'delete');
                 $leadership->endAll($member, now('Asia/Kolkata')->toDateString(), 'Member deleted');
                 $member->delete();
             });
@@ -247,7 +261,13 @@ class MemberController extends Controller implements HasMiddleware
                     throw new RuleException("A {$from} member cannot be switched on or off");
                 }
                 if ($from === Status::ACTIVE) {
-                    app(\App\Services\LoanEligibility::class)->assertCanLeaveService($member, 'deactivate');
+                    app(LoanEligibility::class)->assertCanLeaveService($member, 'deactivate');
+                    // A leader must be active: name someone else first, as before a transfer.
+                    $leads = $member->memberships()->whereNull('to_date')->whereNotNull('member_group_id')
+                        ->whereIn('role', ['leader', 'vice_leader'])->exists();
+                    if ($leads) {
+                        throw new RuleException('Replace this member as leader before deactivating them.');
+                    }
                 }
                 $member->status = $from === Status::ACTIVE ? Status::INACTIVE : Status::ACTIVE;
                 $member->save();
@@ -361,6 +381,7 @@ class MemberController extends Controller implements HasMiddleware
             }
 
             DB::transaction(function () use ($member, $rules) {
+                MemberGroup::holdForJoin((int) $member->member_group_id);
                 $member->restore();
                 $rules->rejoin($member);
                 $member->events()->create([
@@ -420,7 +441,7 @@ class MemberController extends Controller implements HasMiddleware
                 if (! in_array($member->status, Status::MEMBER_IN_GROUP, true)) {
                     throw new RuleException("A {$member->status} member cannot leave a group");
                 }
-                app(\App\Services\LoanEligibility::class)->assertCanLeaveService($member, 'exit');
+                app(LoanEligibility::class)->assertCanLeaveService($member, 'exit');
                 $from = $member->status;
                 $leadership->endAll($member, $data['left_on'], $data['reason']);
                 $member->status = 'exited';
@@ -439,6 +460,53 @@ class MemberController extends Controller implements HasMiddleware
             return response()->json([
                 'status' => 'error',
                 'message' => 'Failed to exit member from group',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
+    public function transfer(TransferMemberRequest $request, string $id, CustomValues $custom, MemberCycle $cycle)
+    {
+        try {
+            $member = Member::find($id);
+            if (! $member) {
+                return response()->json(['status' => 'error', 'message' => 'Member not found'], 404);
+            }
+
+            $data = $request->validated();
+            DB::transaction(function () use ($member, $data) {
+                $member = Member::lockForUpdate()->findOrFail($member->id);
+                if ($member->status !== 'active') {
+                    throw new RuleException('Only an active member can be transferred.');
+                }
+                if ((int) $data['member_group_id'] === $member->member_group_id) {
+                    throw new RuleException('The member already belongs to this group.', 'member_group_id');
+                }
+                MemberGroup::holdForJoin((int) $data['member_group_id']);
+                $leads = $member->memberships()->whereNull('to_date')->whereNotNull('member_group_id')
+                    ->whereIn('role', ['leader', 'vice_leader'])->exists();
+                if ($leads && $member->memberGroup->memberCount($member->id) > 0) {
+                    throw new RuleException('Replace this member as leader before the transfer.', 'member_group_id');
+                }
+                $old = $member->memberGroup->code;
+                $member->member_group_id = (int) $data['member_group_id'];
+                $member->save();
+                $member->memberships()->where('role', 'member')->whereNull('to_date')->update(['reason' => $data['reason']]);
+                $member->events()->create([
+                    'event' => 'updated', 'from_status' => $member->status, 'to_status' => $member->status,
+                    'reason' => Str::limit("Transferred from {$old}: {$data['reason']}", 500, ''),
+                    'user_id' => auth('api')->id(), 'occurred_at' => now(),
+                ]);
+            });
+            $this->logActivity('UPDATE', 'Member', "Transferred member: {$member->member_no}", $data);
+
+            return response()->json(['status' => 'success', 'message' => 'Member transferred successfully', 'data' => $this->present($member->fresh(), $custom, $cycle)], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to transfer member',
                 'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
             ], 500);
         }

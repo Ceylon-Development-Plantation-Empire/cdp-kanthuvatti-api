@@ -9,10 +9,10 @@ use App\Models\Loan;
 use App\Models\Member;
 use App\Models\MemberGroup;
 use App\Models\Territory;
-use App\Services\LoanCalculator;
 use App\Services\Backdate;
 use App\Services\CollectionSheetService;
 use App\Services\CustomValues;
+use App\Services\LoanCalculator;
 use App\Services\PaymentService;
 use App\Support\AmountInWords;
 use Brick\Math\BigDecimal;
@@ -124,7 +124,9 @@ class DocumentData
         $loan->loadMissing(['member', 'memberGroup.centre.branch', 'plan', 'witnesses']);
         $data = $this->member($loan->member, $locale);
         $terms = $loan->terms_snapshot;
-        $installments = $loan->installments()->get();
+        // A row an extension emptied has nothing to print: its amounts are on the new rows.
+        $installments = $loan->installments()->get()->reject(fn ($r) => $r->status === 'moved'
+            && (float) $r->principal_due + (float) $r->interest_due + (float) $r->fee_due === 0.0)->values();
         $disbursed = $loan->events()->where('event', 'disbursed')->first()?->effective_on;
         $period = ['weekly' => 'weeks', 'fortnightly' => 'fortnights', 'monthly' => 'months'][$terms['plan']['frequency']];
 

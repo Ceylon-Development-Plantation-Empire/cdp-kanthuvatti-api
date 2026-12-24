@@ -36,11 +36,15 @@ class MemberRules
         if ($member->exists && $member->hasOpenLoan()) {
             throw new RuleException('A member with an open loan cannot move to another group.', 'member_group_id');
         }
+        if ($member->exists) {
+            // A written-off balance is not open, but it is still owed.
+            app(LoanEligibility::class)->assertCanLeaveService($member, 'transfer');
+        }
         if (! $group->is_active || $group->dissolved_on) {
             throw new RuleException('This group is closed.', 'member_group_id');
         }
         $branch = $group->centre->branch_id;
-        if ($group->memberCount($member->id) >= (int) Setting::get('group.max_members', $branch)) {
+        if ($group->memberCount($member->id) >= $group->limits($branch)[1]) {
             throw new RuleException('This group is full.', 'member_group_id');
         }
         if ($group->centre->memberCount($member->id) >= (int) Setting::get('centre.max_members', $branch)) {

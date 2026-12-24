@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\V1\AccountController;
 use App\Http\Controllers\V1\ActivityLogController;
+use App\Http\Controllers\V1\ActivityPinController;
 use App\Http\Controllers\V1\ApprovalLevelController;
 use App\Http\Controllers\V1\AuthController;
 use App\Http\Controllers\V1\BranchController;
@@ -15,23 +16,28 @@ use App\Http\Controllers\V1\DepartmentController;
 use App\Http\Controllers\V1\DepartmentDesignationController;
 use App\Http\Controllers\V1\DesignationController;
 use App\Http\Controllers\V1\DocumentController;
-use App\Http\Controllers\V1\ScanController;
-use App\Http\Controllers\V1\SignedScanController;
 use App\Http\Controllers\V1\DocumentTemplateController;
 use App\Http\Controllers\V1\DocumentTypeController;
 use App\Http\Controllers\V1\EmployeeHierarchyController;
+use App\Http\Controllers\V1\ExtensionPlanController;
 use App\Http\Controllers\V1\GroupController;
 use App\Http\Controllers\V1\GroupLoanController;
+use App\Http\Controllers\V1\GroupLoanPaymentController;
 use App\Http\Controllers\V1\ImportController;
 use App\Http\Controllers\V1\LoanController;
 use App\Http\Controllers\V1\LoanDocumentController;
+use App\Http\Controllers\V1\LoanExtensionController;
 use App\Http\Controllers\V1\LoanPaymentController;
+use App\Http\Controllers\V1\LoanProductController;
+use App\Http\Controllers\V1\LoanTypeController;
 use App\Http\Controllers\V1\MemberController;
 use App\Http\Controllers\V1\MemberDocumentController;
+use App\Http\Controllers\V1\MemberGroupCategoryController;
 use App\Http\Controllers\V1\MemberGroupController;
 use App\Http\Controllers\V1\NotificationController;
-use App\Http\Controllers\V1\OptionsController;
 use App\Http\Controllers\V1\NotificationRuleController;
+use App\Http\Controllers\V1\OptionsController;
+use App\Http\Controllers\V1\PasswordChangeRequestController;
 use App\Http\Controllers\V1\PermissionController;
 use App\Http\Controllers\V1\ProvinceController;
 use App\Http\Controllers\V1\RegionController;
@@ -39,7 +45,9 @@ use App\Http\Controllers\V1\RepaymentPlanController;
 use App\Http\Controllers\V1\RepaymentPlanDocumentController;
 use App\Http\Controllers\V1\ReportController;
 use App\Http\Controllers\V1\RoleController;
+use App\Http\Controllers\V1\ScanController;
 use App\Http\Controllers\V1\SettingController;
+use App\Http\Controllers\V1\SignedScanController;
 use App\Http\Controllers\V1\StaffImportController;
 use App\Http\Controllers\V1\StaffUserController;
 use App\Http\Controllers\V1\TerritoryController;
@@ -50,6 +58,7 @@ use App\Http\Middleware\EnsurePasswordChanged;
 use App\Http\Middleware\ExplainBlockedDelete;
 use App\Http\Middleware\HideProtectedColumns;
 use App\Http\Middleware\LoginLockout;
+use App\Http\Middleware\RequireActivityPin;
 use App\Http\Middleware\SetLocale;
 use App\Services\Reports\ReportService;
 use Illuminate\Support\Facades\Route;
@@ -58,6 +67,10 @@ use Illuminate\Support\Facades\Route;
 foreach (['permission', 'role', 'user', 'country', 'province', 'zonal', 'region', 'branch', 'department',
     'designation', 'group', 'activity_log', 'document_type', 'territory', 'approval_level', 'repayment_plan',
     'centre', 'member_group', 'member', 'custom_field', 'loan', 'group_loan', 'collection_sheet', 'loan_payment', 'document_template', 'document', 'notification_rule'] as $parameter) {
+    Route::pattern($parameter, '[0-9]+');
+}
+
+foreach (['loan_type', 'loan_product'] as $parameter) {
     Route::pattern($parameter, '[0-9]+');
 }
 
@@ -210,6 +223,16 @@ Route::middleware(['auth:api'])->prefix('v1')->group(function () {
     Route::post('change-password', [AccountController::class, 'changePassword']);
     Route::post('users/{id}/logout-everywhere', [AccountController::class, 'logoutEverywhere']);
     Route::get('users/{id}/id-number', [AccountController::class, 'idNumber']);
+    Route::get('password-change-requests', [PasswordChangeRequestController::class, 'index']);
+    Route::post('password-change-requests', [PasswordChangeRequestController::class, 'store'])->middleware('throttle:5,1,password-request');
+    Route::post('password-change-requests/{id}/approve', [PasswordChangeRequestController::class, 'approve']);
+    Route::post('password-change-requests/{id}/reject', [PasswordChangeRequestController::class, 'reject']);
+
+    // Extension plans: the terms an extension request picks from. Switched off, never deleted.
+    Route::patch('extension-plans/{id}/toggle-status', [ExtensionPlanController::class, 'toggleStatus']);
+    Route::apiResource('extension-plans', ExtensionPlanController::class)->except('destroy');
+    Route::get('loans/{id}/extension-plans', [ExtensionPlanController::class, 'forLoan']);
+    Route::get('group-loans/{id}/extension-plans', [ExtensionPlanController::class, 'forGroupLoan']);
 
     // Settings
     Route::get('settings', [SettingController::class, 'index']);
@@ -229,6 +252,18 @@ Route::middleware(['auth:api'])->prefix('v1')->group(function () {
     });
     Route::apiResource('approval-levels', ApprovalLevelController::class);
 
+    // Loan Types and Loan Products
+    Route::prefix('loan-types')->group(function () {
+        Route::get('list', [LoanTypeController::class, 'getLoanTypeList']);
+        Route::patch('{id}/toggle-status', [LoanTypeController::class, 'toggleStatus']);
+    });
+    Route::apiResource('loan-types', LoanTypeController::class);
+    Route::prefix('loan-products')->group(function () {
+        Route::get('list', [LoanProductController::class, 'getLoanProductList']);
+        Route::patch('{id}/toggle-status', [LoanProductController::class, 'toggleStatus']);
+    });
+    Route::apiResource('loan-products', LoanProductController::class);
+
     // The kit route names a method DepartmentController does not have. Registered again with a real one.
     Route::get('departments/{id}/designations', [DepartmentDesignationController::class, 'index']);
 
@@ -242,12 +277,20 @@ Route::middleware(['auth:api'])->prefix('v1')->group(function () {
     });
     Route::apiResource('centres', CentreController::class);
 
+    // Member Group Categories
+    Route::prefix('member-group-categories')->group(function () {
+        Route::get('list', [MemberGroupCategoryController::class, 'getMemberGroupCategoryList']);
+        Route::patch('{id}/toggle-status', [MemberGroupCategoryController::class, 'toggleStatus']);
+    });
+    Route::apiResource('member-group-categories', MemberGroupCategoryController::class);
+
     // Member Groups
     Route::prefix('member-groups')->group(function () {
         Route::get('list', [MemberGroupController::class, 'getMemberGroupList']);
         Route::patch('{id}/toggle-status', [MemberGroupController::class, 'toggleStatus']);
         Route::get('next-code', [MemberGroupController::class, 'nextCode']);
         Route::get('{id}/leaders', [MemberGroupController::class, 'leaders']);
+        Route::get('{id}/members', [MemberGroupController::class, 'members']);
         Route::post('{id}/leaders', [MemberGroupController::class, 'changeLeader']);
     });
     Route::apiResource('member-groups', MemberGroupController::class);
@@ -262,6 +305,7 @@ Route::middleware(['auth:api'])->prefix('v1')->group(function () {
         Route::post('{id}/restore', [MemberController::class, 'restore']);
         Route::get('{id}/bank-account', [MemberController::class, 'bankAccount']);
         Route::post('{id}/exit-group', [MemberController::class, 'exitGroup']);
+        Route::post('{id}/transfer', [MemberController::class, 'transfer']);
         Route::patch('{id}/risk-flag', [MemberController::class, 'riskFlag']);
         Route::post('{id}/submit', [MemberController::class, 'submit']);
         Route::post('{id}/review', [MemberController::class, 'review']);
@@ -330,6 +374,16 @@ Route::middleware(['auth:api'])->prefix('v1')->group(function () {
     });
     Route::apiResource('loans', LoanController::class);
 
+    // Extensions of a running loan
+    Route::get('loans/{id}/extensions', [LoanExtensionController::class, 'index']);
+    Route::post('loans/{id}/extensions/preview', [LoanExtensionController::class, 'preview']);
+    Route::post('loans/{id}/extensions', [LoanExtensionController::class, 'store']);
+    foreach (['review' => 'review', 'approve' => 'approve', 'hold' => 'hold', 'reopen-request' => 'reopenRequest',
+        'reopen-accept' => 'reopenAccept', 'reopen-refuse' => 'reopenRefuse', 'reject' => 'reject'] as $path => $method) {
+        Route::post("loan-extensions/{id}/{$path}", [LoanExtensionController::class, $method])->whereNumber('id');
+        Route::post("group-loans/{id}/extensions/{ref}/{$path}", [LoanExtensionController::class, $method]);
+    }
+
     // Collections
     Route::post('centres/{id}/collection-sheets', [CollectionSheetController::class, 'open']);
     Route::prefix('collection-sheets')->group(function () {
@@ -394,6 +448,14 @@ Route::middleware(['auth:api'])->prefix('v1')->group(function () {
     });
     Route::apiResource('group-loans', GroupLoanController::class)->except('update');
 
+    // Shared group loans: payments to the whole loan, and extensions of all its shares
+    Route::get('group-loans/{id}/payments', [GroupLoanPaymentController::class, 'index']);
+    Route::post('group-loans/{id}/payments', [GroupLoanPaymentController::class, 'store']);
+    Route::post('group-loans/{id}/payments/{batch}/reverse', [GroupLoanPaymentController::class, 'reverse']);
+    Route::get('group-loans/{id}/extensions', [LoanExtensionController::class, 'groupIndex']);
+    Route::post('group-loans/{id}/extensions/preview', [LoanExtensionController::class, 'groupPreview']);
+    Route::post('group-loans/{id}/extensions', [LoanExtensionController::class, 'groupStore']);
+
     // Notification Rules
     Route::prefix('notification-rules')->group(function () {
         Route::get('deliveries', [NotificationRuleController::class, 'deliveries']);
@@ -407,6 +469,12 @@ Route::middleware(['auth:api'])->prefix('v1')->group(function () {
         Route::get("reports/{$report}", [ReportController::class, 'show'])->defaults('report', $report)->middleware("permission:{$label} Report Index");
         Route::get("reports/{$report}/export", [ReportController::class, 'export'])->defaults('report', $report)->middleware("permission:{$label} Report Export");
     }
+
+    // Activity Log PIN. The two activity-log routes are registered again so that the PIN guards them.
+    Route::get('activity-log-pin', [ActivityPinController::class, 'status']);
+    Route::post('activity-log-pin/unlock', [ActivityPinController::class, 'unlock'])->middleware('throttle:5,1,activity-pin');
+    Route::put('activity-log-pin', [ActivityPinController::class, 'update']);
+    Route::apiResource('activity-logs', ActivityLogController::class)->only(['index', 'show'])->middleware(RequireActivityPin::class);
 });
 
 // The permission checks the kit controllers declare but never run: they pass ['only' => [...]] where

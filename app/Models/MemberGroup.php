@@ -2,13 +2,14 @@
 
 namespace App\Models;
 
+use App\Services\LoanEligibility;
 use Illuminate\Database\Eloquent\Model;
 
 class MemberGroup extends Model
 {
     public const GENDER_POLICIES = ['female_only', 'male_only', 'mixed'];
 
-    protected $fillable = ['centre_id', 'code', 'name', 'gender_policy', 'formed_on', 'dissolved_on', 'is_active'];
+    protected $fillable = ['centre_id', 'category_id', 'code', 'name', 'gender_policy', 'formed_on', 'dissolved_on', 'is_active'];
 
     protected $casts = ['is_active' => 'boolean', 'formed_on' => 'date:Y-m-d', 'dissolved_on' => 'date:Y-m-d'];
 
@@ -23,12 +24,40 @@ class MemberGroup extends Model
                 return;
             }
             $wasClosed = ! $group->getOriginal('is_active') || $group->getOriginal('dissolved_on') !== null;
-            if ($wasClosed || ! \App\Services\LoanEligibility::closed($group)) {
+            if ($wasClosed || ! LoanEligibility::closed($group)) {
                 return;
             }
             self::whereKey($group->id)->lockForUpdate()->first(['id']);
-            app(\App\Services\LoanEligibility::class)->assertGroupMayClose($group);
+            app(LoanEligibility::class)->assertGroupMayClose($group);
         });
+    }
+
+    /**
+     * Holds the group and then its centre until the transaction ends, so two people joining at once cannot
+     * both take the last place. Call it before the transaction reads anything else, so the count is current.
+     */
+    public static function holdForJoin(int $id): void
+    {
+        $centre = self::whereKey($id)->lockForUpdate()->value('centre_id');
+        Centre::whereKey($centre)->lockForUpdate()->value('id');
+    }
+
+    public function category()
+    {
+        return $this->belongsTo(MemberGroupCategory::class, 'category_id');
+    }
+
+    /**
+     * The fewest and most members of this group: its category's limits, or the settings for a group
+     * that has no category.
+     *
+     * @return array{0: int, 1: int}
+     */
+    public function limits(int $branchId): array
+    {
+        return $this->category
+            ? [$this->category->min_members, $this->category->max_members]
+            : [(int) Setting::get('group.min_members', $branchId), (int) Setting::get('group.max_members', $branchId)];
     }
 
     public function centre()

@@ -12,6 +12,7 @@ class ReportFilterRequest extends KitFormRequest
             'territory_id' => ['nullable', 'integer', 'exists:territories,id'],
             'centre_id' => ['nullable', 'integer', 'exists:centres,id'],
             'member_group_id' => ['nullable', 'integer', 'exists:member_groups,id'],
+            'member_group_category_id' => ['nullable', 'integer', 'exists:member_group_categories,id'],
         ];
     }
 }

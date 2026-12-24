@@ -12,6 +12,7 @@ use App\Models\Setting;
 use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 /** Entering a loan and paying it out. Amounts come only from LoanCalculator. */
 class LoanService
@@ -23,22 +24,25 @@ class LoanService
         private readonly NumberGenerator $numbers,
         private readonly CustomValues $custom,
         private readonly PaymentService $payments,
+        private readonly ProductRules $products,
     ) {}
 
     /**
-     * The terms as they would be saved. All pricing comes from the plan.
+     * The terms as they would be saved. All pricing comes from the plan; the product only says what may be chosen.
+     * With $saving the product is locked and marked as used, so call it inside a transaction.
      *
-     * @return array{plan: RepaymentPlan, snapshot: array<string, mixed>}
+     * @return array{plan: RepaymentPlan, snapshot: array<string, mixed>, product: array<string, mixed>}
      */
-    public function terms(array $data, string $loanType): array
+    public function terms(array $data, string $loanType, ?User $user = null, bool $saving = false, bool $withProduct = true): array
     {
         $plan = RepaymentPlan::with('stages')->findOrFail($data['repayment_plan_id']);
         if (! in_array($plan->loan_type, [$loanType, 'both'], true)) {
             throw new RuleException("This plan is not for {$loanType} loans.", 'repayment_plan_id');
         }
+        $product = $withProduct ? $this->products->resolve($data, $loanType, $plan, $user, $saving) : [];
         $snapshot = $this->calculator->calculate($plan, (string) $data['principal'], Carbon::parse($data['loan_date']));
 
-        return ['plan' => $plan, 'snapshot' => $snapshot];
+        return ['plan' => $plan, 'snapshot' => $snapshot, 'product' => $product];
     }
 
     public function create(array $data, User $user, ?int $groupLoanId = null): Loan
@@ -54,7 +58,7 @@ class LoanService
             $eligibility->assertGroupOpenForNewLoan($member->member_group_id);
             $branchId = $member->memberGroup->centre->branch_id;
 
-            $loan = Loan::create($this->columns($data, $groupLoanId ? 'group' : 'individual') + [
+            $loan = Loan::create($this->columns($data, $groupLoanId ? 'group' : 'individual', $user) + [
                 'loan_no' => $this->numbers->next('loan', $branchId),
                 'member_id' => $member->id,
                 'member_group_id' => $member->member_group_id,
@@ -70,7 +74,7 @@ class LoanService
             // A loan is made even when the member owes a written-off loan; it cannot be submitted until an exception is approved.
             // Someone who holds the permission may approve it in the same request.
             if (! empty($data['written_off_override']) || trim((string) ($data['written_off_override_reason'] ?? '')) !== '') {
-                $eligibility->grantLocked($loan, $user, $data['written_off_override_reason'] ?? null, true, $data['written_off_override_ref'] ?? (string) \Illuminate\Support\Str::uuid());
+                $eligibility->grantLocked($loan, $user, $data['written_off_override_reason'] ?? null, true, $data['written_off_override_ref'] ?? (string) Str::uuid());
             }
 
             return $loan;
@@ -97,11 +101,24 @@ class LoanService
                 }
                 $current = [
                     'repayment_plan_id' => $loan->repayment_plan_id, 'principal' => $loan->principal,
-                    'loan_date' => $loan->loan_date->toDateString(),
+                    'loan_date' => $loan->loan_date->toDateString(), 'loan_product_id' => $loan->loan_product_id,
                 ];
-                $changes = array_intersect_key($others, array_flip(self::TERMS))
-                    ? $this->columns(array_merge($current, $others), 'individual')
+                // The recorded product stays as it was unless the product or the plan is changed: an edit of the
+                // amount or the date must not fail because the product has since been switched off.
+                $reproduct = (array_key_exists('loan_product_id', $others) && (int) $others['loan_product_id'] !== (int) $loan->loan_product_id)
+                    || (isset($others['repayment_plan_id']) && (int) $others['repayment_plan_id'] !== (int) $loan->repayment_plan_id);
+                $changes = $reproduct || array_intersect_key($others, array_flip(self::TERMS))
+                    ? $this->columns(array_merge($current, $others), 'individual', $user, $reproduct)
                     : [];
+                // The reason of an override can be corrected on its own, by someone who may override.
+                $reason = trim((string) ($others['override_reason'] ?? ''));
+                $recorded = $loan->product_snapshot;
+                if (! $reproduct && ($recorded['overridden'] ?? false) && $reason !== '' && $reason !== $recorded['override_reason']) {
+                    if (! $user->can(ProductRules::OVERRIDE)) {
+                        throw new RuleException('You do not have permission to use a plan other than the product default.', 'override_reason', 403);
+                    }
+                    $changes['product_snapshot'] = ['override_reason' => $reason, 'override_by' => ['id' => $user->id, 'name' => $user->name]] + $recorded;
+                }
                 $loan->update($changes + array_intersect_key($others, ['purpose' => 1, 'place' => 1]));
                 if (array_key_exists('witnesses', $others)) {
                     $loan->witnesses()->delete();
@@ -200,9 +217,9 @@ class LoanService
     }
 
     /** @return array<string, mixed> the loan's terms columns */
-    private function columns(array $data, string $loanType): array
+    private function columns(array $data, string $loanType, User $user, bool $withProduct = true): array
     {
-        ['plan' => $plan, 'snapshot' => $snapshot] = $this->terms($data, $loanType);
+        ['plan' => $plan, 'snapshot' => $snapshot, 'product' => $product] = $this->terms($data, $loanType, $user, true, $withProduct);
 
         return [
             'repayment_plan_id' => $plan->id,
@@ -212,7 +229,7 @@ class LoanService
             'interest_rate' => $snapshot['interest_rate'],
             'fee_rate' => $snapshot['fee_rate'],
             'loan_date' => $data['loan_date'],
-        ] + Loan::totals($snapshot, $plan);
+        ] + $product + Loan::totals($snapshot, $plan);
     }
 
     private function witnesses(Loan $loan, array $witnesses): void

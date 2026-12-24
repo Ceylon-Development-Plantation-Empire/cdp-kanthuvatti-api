@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Loan;
+use App\Models\LoanExtension;
 use App\Models\NotificationDelivery;
 use App\Models\NotificationRule;
 use App\Models\Permission;
@@ -12,9 +13,11 @@ use App\Notifications\StepNotification;
 use App\Services\Sms\DltSmsGateway;
 use App\Services\Sms\LogSmsGateway;
 use App\Services\Sms\SmsGateway;
+use App\Support\Status;
 use App\Support\WorkingDays;
 use Closure;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Notifications\Notification;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
 
@@ -27,8 +30,11 @@ class Notifier
     /** The notices of the approval cycle. The person who acted is not told. */
     public function workflow(string $event, Model $record, Model $happened, ?User $actor, ?string $waitingFor, string $title): void
     {
-        $type = $record instanceof Loan ? 'loan' : 'member';
-        $what = $record instanceof Loan ? $record->loan_no : "{$record->member_no} {$record->name_ta}";
+        [$type, $what] = match (true) {
+            $record instanceof LoanExtension => ['extension', $record->loan->loan_no],
+            $record instanceof Loan => ['loan', $record->loan_no],
+            default => ['member', "{$record->member_no} {$record->name_ta}"],
+        };
         $maker = $record->events()->where('event', 'created')->value('user_id');
         $by = $actor->name ?? 'System';
         $told = []; // two rules may reach one person: once per channel is enough
@@ -36,7 +42,10 @@ class Notifier
         foreach (NotificationRule::where(['event_key' => $event, 'is_active' => true])->with('permission')->get() as $rule) {
             $targets = array_values(array_filter(
                 $this->targets($rule, $maker, $waitingFor),
-                fn (array $target) => ! $actor || $target['user']?->id !== $actor->id,
+                fn (array $target) => (! $actor || $target['user']?->id !== $actor->id)
+                    // Approving an extension needs its own permission as well as the level's.
+                    && ! ($record instanceof LoanExtension && $record->status === Status::IN_APPROVAL && $event === 'workflow_waiting'
+                        && $target['user'] && ! $target['user']->can('Loan Extension Approve')),
             ));
             $this->send(
                 $rule, "{$type}:{$record->getKey()}:event:{$happened->id}", "{$title}: {$what} (by {$by}).", $targets,
@@ -69,7 +78,7 @@ class Notifier
     }
 
     /**
-     * @param  Closure(): \Illuminate\Notifications\Notification  $inApp
+     * @param  Closure(): Notification  $inApp
      * @param  array<string, true>  $told  "ref|channel" already reached about this, which is skipped
      * @return int how many were sent
      */

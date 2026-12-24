@@ -109,7 +109,8 @@ class LoanEligibility
      */
     public function invalidateAfterReversal(Loan $writtenOff, LoanPayment $reversal, User $user, ?array $lockedFirst = null): void
     {
-        $balance = PaymentService::total($writtenOff->installments()->open()->get());
+        // A locking read: a reversal that committed while this transaction waited is not in its snapshot.
+        $balance = PaymentService::total($writtenOff->installments()->open()->lockForUpdate()->get());
         $rows = $this->openApprovals(LoanEligibilityOverride::where('written_off_loan_id', $writtenOff->id), $lockedFirst);
         foreach ($rows as $row) {
             $approved = BigDecimal::of((string) $row->balance_at_approval);
@@ -256,6 +257,7 @@ class LoanEligibility
 
             return [
                 'member_id' => $member->id,
+                'has_open_loan' => $member->hasOpenLoan(),
                 'written_off_balance' => (string) self::totalOf($owing),
                 'written_off_loans' => array_map(fn (array $o) => ['id' => $o['loan']->id, 'loan_no' => $o['loan']->loan_no, 'balance' => (string) $o['balance']], $owing),
                 'group_open' => $member->memberGroup ? ! self::closed($member->memberGroup) : false,
@@ -427,7 +429,7 @@ class LoanEligibility
 
     // ---- members ------------------------------------------------------------------------------
 
-    /** @param  'deactivate'|'delete'|'exit'  $action  call with the member row locked */
+    /** @param  'deactivate'|'delete'|'exit'|'transfer'  $action  call with the member row locked */
     public function assertCanLeaveService(Member $member, string $action): void
     {
         $open = Loan::where('member_id', $member->id)->whereNotNull('open_marker')->sharedLock()->first(['id']);
@@ -435,6 +437,7 @@ class LoanEligibility
             throw new RuleException(match ($action) {
                 'delete' => 'This member cannot be deleted while outstanding loan obligations exist.',
                 'exit' => 'This member cannot exit the group while outstanding loan obligations exist.',
+                'transfer' => 'This member cannot move to another group while outstanding loan obligations exist.',
                 default => 'This member cannot be deactivated because they have an unfinished loan or an outstanding written-off loan balance.',
             });
         }

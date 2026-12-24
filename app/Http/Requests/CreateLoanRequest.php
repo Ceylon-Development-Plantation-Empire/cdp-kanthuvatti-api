@@ -18,7 +18,7 @@ class CreateLoanRequest extends KitFormRequest
             'principal' => [$required, 'decimal:0,2', new WholeRupees, 'gt:0', 'max:999999999999'],
             'loan_date' => [$required, 'date_format:Y-m-d'],
             'purpose' => [$required, 'string', 'max:500'],
-        // The written-off exception is approved on its own endpoint once a loan exists, never by editing the loan.
+            // The written-off exception is approved on its own endpoint once a loan exists, never by editing the loan.
         ] + ($this->creating() ? [] : ['written_off_override' => ['prohibited'], 'written_off_override_reason' => ['prohibited']])
             + self::shared() + ['status' => ['prohibited']];
     }
@@ -31,6 +31,8 @@ class CreateLoanRequest extends KitFormRequest
             'interest_rate' => ['prohibited'],
             'fee_rate' => ['prohibited'],
             'rate_reason' => ['prohibited'],
+            'loan_product_id' => ['nullable', 'integer', 'exists:loan_products,id'],
+            'override_reason' => ['nullable', 'string', 'max:500'], // why the product's default plan was not used
             // For someone who holds the override permission: approve the written-off exception together with the loan.
             'written_off_override' => ['sometimes', 'boolean'],
             'written_off_override_reason' => ['nullable', 'string', 'max:500'],
