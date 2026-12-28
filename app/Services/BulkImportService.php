@@ -140,7 +140,7 @@ class BulkImportService
                     'territory_id' => ['model' => \App\Models\Territory::class, 'foreign_key' => 'territory_id'],
                     'field_officer_id' => ['model' => \App\Models\Employee::class, 'foreign_key' => 'field_officer_id'],
                 ],
-                'fillable' => ['branch_id', 'territory_id', 'code', 'name', 'meeting_day', 'meeting_place', 'field_officer_id', 'formed_on', 'is_active'],
+                'fillable' => ['branch_id', 'territory_id', 'code', 'name', 'meeting_place', 'field_officer_id', 'formed_on', 'is_active'],
             ],
             'member_groups' => [
                 'model' => \App\Models\MemberGroup::class,

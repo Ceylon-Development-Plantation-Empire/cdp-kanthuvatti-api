@@ -38,7 +38,7 @@ class CentreController extends Controller implements HasMiddleware
     {
         try {
             $query = Centre::query();
-            foreach (['branch_id', 'meeting_day', 'field_officer_id', 'territory_id'] as $column) {
+            foreach (['branch_id', 'field_officer_id', 'territory_id'] as $column) {
                 if ($request->filled($column)) {
                     $query->where($column, $request->input($column));
                 }
@@ -194,7 +194,7 @@ class CentreController extends Controller implements HasMiddleware
         try {
             $centres = Centre::where('is_active', true)
                 ->when($request->filled('branch_id'), fn ($q) => $q->where('branch_id', $request->input('branch_id')))
-                ->orderBy('code')->get(['id', 'branch_id', 'code', 'name', 'meeting_day']);
+                ->orderBy('code')->get(['id', 'branch_id', 'code', 'name']);
 
             return response()->json(['status' => 'success', 'message' => 'Centres retrieved successfully', 'data' => $centres], 200);
         } catch (\Throwable $th) {
