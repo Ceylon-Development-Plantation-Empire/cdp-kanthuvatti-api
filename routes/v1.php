@@ -229,7 +229,9 @@ Route::middleware(['auth:api'])->prefix('v1')->group(function () {
     Route::post('password-change-requests/{id}/approve', [PasswordChangeRequestController::class, 'approve']);
     Route::post('password-change-requests/{id}/reject', [PasswordChangeRequestController::class, 'reject']);
 
-    // Extension plans: the terms an extension request picks from. Switched off, never deleted.
+    // Extension plans: the terms an extension request picks from. Only a plan no request used can be deleted.
+    Route::post('extension-plans/preview', [ExtensionPlanController::class, 'preview']);
+    Route::delete('extension-plans/{id}', [ExtensionPlanController::class, 'destroy'])->whereNumber('id');
     Route::patch('extension-plans/{id}/toggle-status', [ExtensionPlanController::class, 'toggleStatus']);
     Route::apiResource('extension-plans', ExtensionPlanController::class)->except('destroy');
     Route::get('loans/{id}/extension-plans', [ExtensionPlanController::class, 'forLoan']);
@@ -383,6 +385,7 @@ Route::middleware(['auth:api'])->prefix('v1')->group(function () {
     Route::put('group-loans/{id}/due-dates', [LoanDueDateController::class, 'updateGroup']);
 
     // Extensions of a running loan
+    Route::get('loan-extensions', [LoanExtensionController::class, 'queue']);
     Route::get('loans/{id}/extensions', [LoanExtensionController::class, 'index']);
     Route::post('loans/{id}/extensions/preview', [LoanExtensionController::class, 'preview']);
     Route::post('loans/{id}/extensions', [LoanExtensionController::class, 'store']);

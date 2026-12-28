@@ -335,6 +335,7 @@ class PermissionsSeeder extends Seeder
             ['name' => 'Extension Plan Create', 'group_name' => 'Extension Plan Management Permissions'],
             ['name' => 'Extension Plan Update', 'group_name' => 'Extension Plan Management Permissions'],
             ['name' => 'Extension Plan Toggle Status', 'group_name' => 'Extension Plan Management Permissions'],
+            ['name' => 'Extension Plan Delete', 'group_name' => 'Extension Plan Management Permissions'],
 
             ['name' => 'Password Change Request Create', 'group_name' => 'Password Change Request Permissions'],
             ['name' => 'Password Change Request Index', 'group_name' => 'Password Change Request Permissions'],

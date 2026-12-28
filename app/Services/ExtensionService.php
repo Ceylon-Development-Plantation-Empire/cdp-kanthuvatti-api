@@ -47,6 +47,59 @@ class ExtensionService
         return $exact->dividedBy($unit)->toScale(0, RoundingMode::HALF_UP)->multipliedBy($unit)->toScale(2);
     }
 
+    /**
+     * One part spread over the instalments: each takes the amount rounded down to the unit, or the given
+     * amount, and the last takes what is left.
+     *
+     * @return list<BigDecimal>
+     */
+    private static function split(BigDecimal $total, BigDecimal $unit, int $count, ?BigDecimal $each = null): array
+    {
+        $size = $total->dividedBy($unit->multipliedBy($count), 0, RoundingMode::DOWN)->multipliedBy($unit)->toScale(2);
+        if ($each) {
+            if (! $each->remainder($unit)->isZero() || $each->multipliedBy($count - 1)->isGreaterThanOrEqualTo($total)) {
+                throw new RuleException('The principal in each instalment does not fit this number of instalments.', 'principal_each');
+            }
+            $size = $each;
+        }
+        $shares = array_fill(0, $count, $size);
+        $shares[$count - 1] = $total->minus($size->multipliedBy($count - 1));
+
+        return $shares;
+    }
+
+    /**
+     * The figures of a plan for sample balances, by the same interest and spreading rules as a request.
+     * There is no loan, so nothing is missed or carried and no earlier unpaid interest is in the instalments.
+     */
+    public function estimate(array $data): array
+    {
+        $count = (int) $data['installment_count'];
+        $unit = BigDecimal::of((string) ($data['rounding_unit'] ?? 1));
+        $original = PaymentService::money($data['original_principal']);
+        $outstanding = PaymentService::money($data['outstanding_principal']);
+        $basis = $data['interest_basis'] === 'original' ? $original : $outstanding;
+        $method = $data['interest_method'];
+        $interest = self::interest(
+            $method, $basis, $original,
+            $method === 'percentage' ? (string) $data['interest_rate'] : null,
+            $method === 'weekly' ? (string) $data['weekly_amount'] : null,
+            $count, $unit,
+        );
+        $each = isset($data['principal_each']) ? PaymentService::money($data['principal_each']) : null;
+        $principalShare = self::split($outstanding, $unit, $count, $each)[0];
+        $interestShare = self::split($interest, $unit, $count)[0];
+
+        return [
+            'basis_amount' => (string) $basis->toScale(2),
+            'interest_amount' => (string) $interest,
+            'per_installment_principal' => (string) $principalShare->toScale(2),
+            'per_installment_interest' => (string) $interestShare->toScale(2),
+            'per_installment_total' => (string) $principalShare->plus($interestShare)->toScale(2),
+            'total_payable' => (string) $outstanding->plus($interest)->toScale(2),
+        ];
+    }
+
     /** What a request would do, without saving it. */
     public function preview(Loan $loan, array $data): array
     {
@@ -324,15 +377,7 @@ class ExtensionService
             if ($part === 'interest') {
                 $total = $total->plus($interest);
             }
-            $size = $total->dividedBy($unit->multipliedBy($count), 0, RoundingMode::DOWN)->multipliedBy($unit)->toScale(2);
-            if ($part === 'principal' && $each) {
-                if (! $each->remainder($unit)->isZero() || $each->multipliedBy($count - 1)->isGreaterThanOrEqualTo($total)) {
-                    throw new RuleException('The principal in each instalment does not fit this number of instalments.', 'principal_each');
-                }
-                $size = $each;
-            }
-            $shares[$part] = array_fill(0, $count, $size);
-            $shares[$part][$count - 1] = $total->minus($size->multipliedBy($count - 1));
+            $shares[$part] = self::split($total, $unit, $count, $part === 'principal' ? $each : null);
             $shares[$part][0] = $shares[$part][0]->plus(PaymentService::total($carried, [$part]));
         }
 

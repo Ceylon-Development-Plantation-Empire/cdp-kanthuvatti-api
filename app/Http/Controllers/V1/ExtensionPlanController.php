@@ -2,15 +2,20 @@
 
 namespace App\Http\Controllers\V1;
 
+use App\Exceptions\RuleException;
 use App\Http\Controllers\Controller;
+use App\Http\Requests\PreviewExtensionPlanRequest;
 use App\Http\Requests\SaveExtensionPlanRequest;
 use App\Models\ExtensionPlan;
 use App\Models\GroupLoan;
 use App\Models\Loan;
+use App\Models\LoanExtension;
+use App\Services\ExtensionService;
 use App\Traits\ActivityLogTrait;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controllers\HasMiddleware;
 use Illuminate\Routing\Controllers\Middleware;
+use Illuminate\Support\Facades\DB;
 
 class ExtensionPlanController extends Controller implements HasMiddleware
 {
@@ -23,6 +28,8 @@ class ExtensionPlanController extends Controller implements HasMiddleware
             new Middleware('permission:Extension Plan Create', only: ['store']),
             new Middleware('permission:Extension Plan Update', only: ['update']),
             new Middleware('permission:Extension Plan Toggle Status', only: ['toggleStatus']),
+            new Middleware('permission:Extension Plan Delete', only: ['destroy']),
+            new Middleware('permission:Extension Plan Index|Extension Plan Create|Extension Plan Update', only: ['preview']),
             // The dropdown of whoever may ask for an extension.
             new Middleware('permission:Loan Extension Request', only: ['forLoan', 'forGroupLoan']),
         ];
@@ -78,6 +85,38 @@ class ExtensionPlanController extends Controller implements HasMiddleware
         $this->logActivity('TOGGLE_STATUS', 'Extension plan', "Toggled extension plan status: {$plan->code}");
 
         return $this->ok('Extension plan status updated successfully', $plan->only('id', 'is_active'));
+    }
+
+    /** Deletes a plan no request has ever used. A used plan is kept and can only be switched off. */
+    public function destroy(string $id)
+    {
+        try {
+            return DB::transaction(function () use ($id) {
+                // A request being written holds a shared lock on its plan, so it finishes before this reads.
+                $plan = ExtensionPlan::lockForUpdate()->find($id);
+                if (! $plan) {
+                    return $this->missing('Extension plan not found');
+                }
+                if (LoanExtension::where('extension_plan_id', $plan->id)->exists()) {
+                    throw new RuleException('This extension plan has been used by an extension request and cannot be deleted. Switch it off instead.');
+                }
+                $plan->delete();
+                $this->logActivity('DELETE', 'Extension plan', "Deleted extension plan: {$plan->code}", $plan->toArray());
+
+                return $this->ok('Extension plan deleted successfully', ['id' => $plan->id]);
+            });
+        } catch (RuleException $e) {
+            return $e->respond();
+        }
+    }
+
+    public function preview(PreviewExtensionPlanRequest $request, ExtensionService $extensions)
+    {
+        try {
+            return $this->ok('Extension preview', $extensions->estimate($request->validated()));
+        } catch (RuleException $e) {
+            return $e->respond();
+        }
     }
 
     public function forLoan(string $id)

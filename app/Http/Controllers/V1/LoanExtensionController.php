@@ -25,6 +25,7 @@ class LoanExtensionController extends Controller implements HasMiddleware
     public static function middleware(): array
     {
         return [
+            new Middleware('permission:Loan Index|Group Loan Index', only: ['queue']),
             new Middleware('permission:Loan Index', only: ['index']),
             new Middleware('permission:Group Loan Index', only: ['groupIndex']),
             new Middleware('permission:Loan Extension Request', only: ['preview', 'store', 'groupPreview', 'groupStore']),
@@ -36,6 +37,38 @@ class LoanExtensionController extends Controller implements HasMiddleware
             new Middleware('permission:Loan Reopen Approve', only: ['reopenAccept', 'reopenRefuse']),
             new Middleware('permission:Loan Reject', only: ['reject']),
         ];
+    }
+
+    /**
+     * Requests of every loan, newest first. There is no branch limit in this system: what is seen follows
+     * the permission, single loans with Loan Index and shared group loans with Group Loan Index.
+     */
+    public function queue(Request $request)
+    {
+        return $this->answer('Failed to retrieve the extensions', function () use ($request) {
+            $user = $request->user();
+            $search = trim((string) $request->query('search'));
+            $like = '%'.addcslashes($search, '%_\\').'%';
+            $cycle = app(ExtensionCycle::class);
+            $page = LoanExtension::query()
+                ->with(['loan:id,loan_no,member_id,principal', 'loan.member:id,member_no,name_ta,name_en', 'groupLoan:id,group_loan_no', 'events.user'])
+                ->when(! $user->can('Loan Index'), fn ($q) => $q->whereNotNull('group_loan_id'))
+                ->when(! $user->can('Group Loan Index'), fn ($q) => $q->whereNull('group_loan_id'))
+                ->when($request->filled('status'), fn ($q) => $q->where('status', (string) $request->query('status')))
+                ->when($search !== '', fn ($q) => $q->where(fn ($any) => $any
+                    ->whereHas('loan', fn ($loan) => $loan->where('loan_no', 'like', $like)
+                        ->orWhereHas('member', fn ($member) => $member->where('name_ta', 'like', $like)->orWhere('name_en', 'like', $like)))
+                    // The name the request was made with. JSON text compares by case, so both sides are lowered.
+                    ->orWhereRaw("LOWER(JSON_UNQUOTE(JSON_EXTRACT(plan_snapshot, '$.name'))) LIKE ?", [mb_strtolower($like)])))
+                ->orderByDesc('id')
+                ->paginate(max(1, min($request->integer('per_page', 20), 100)));
+            $page->getCollection()->each(function (LoanExtension $extension) use ($cycle) {
+                $extension->setAttribute('waiting_for', $cycle->summary($extension)['waiting_for']);
+                $extension->unsetRelation('events')->makeHidden(['before_rows', 'after_rows']);
+            });
+
+            return $this->ok('Extensions retrieved successfully', $page);
+        });
     }
 
     public function index(string $id)

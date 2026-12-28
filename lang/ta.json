@@ -1018,5 +1018,6 @@
     "Due dates calculated successfully": "தவணைத் தேதிகள் கணக்கிடப்பட்டன",
     "Failed to save the due dates": "தவணைத் தேதிகளைச் சேமிக்க முடியவில்லை",
     "Due dates retrieved successfully": "தவணைத் தேதிகள் பெறப்பட்டன",
-    "Due dates saved successfully": "தவணைத் தேதிகள் சேமிக்கப்பட்டன"
+    "Due dates saved successfully": "தவணைத் தேதிகள் சேமிக்கப்பட்டன",
+    "This extension plan has been used by an extension request and cannot be deleted. Switch it off instead.": "இந்த நீட்டிப்புத் திட்டம் ஒரு நீட்டிப்புக் கோரிக்கையில் பயன்படுத்தப்பட்டுள்ளதால் நீக்க முடியாது. அதற்குப் பதிலாக செயலிழக்கச் செய்யவும்."
 }

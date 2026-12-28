@@ -31,6 +31,11 @@ class LoanExtension extends Model
         return $this->belongsTo(Loan::class);
     }
 
+    public function groupLoan()
+    {
+        return $this->belongsTo(GroupLoan::class);
+    }
+
     public function requester()
     {
         return $this->belongsTo(User::class, 'requested_by');
