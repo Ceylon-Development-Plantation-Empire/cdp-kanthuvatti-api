@@ -28,7 +28,6 @@ class Options
             'genders' => array_values((array) Setting::get('lookup.genders')),
             'marital_statuses' => array_values((array) Setting::get('lookup.marital_statuses')),
             'relationships' => array_values((array) Setting::get('lookup.relationships')),
-            'meeting_days' => array_values((array) Setting::get('lookup.meeting_days')),
             'payout_modes' => array_values((array) Setting::get('loan.payout_modes')),
             'gender_policies' => MemberGroup::GENDER_POLICIES,
             'branch_types' => self::BRANCH_TYPES,

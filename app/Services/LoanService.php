@@ -8,7 +8,6 @@ use App\Models\LoanEvent;
 use App\Models\LoanPayment;
 use App\Models\Member;
 use App\Models\RepaymentPlan;
-use App\Models\Setting;
 use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -71,6 +70,9 @@ class LoanService
             $this->witnesses($loan, $data['witnesses'] ?? []);
             $this->custom->save('loan', $loan, $data['custom_fields'] ?? null, $user->id);
             $this->event($loan, 'created', null, $user);
+            if (! empty($data['schedule'])) {
+                app(LoanSchedule::class)->plan($loan, $data['schedule'], $user);
+            }
             // A loan is made even when the member owes a written-off loan; it cannot be submitted until an exception is approved.
             // Someone who holds the permission may approve it in the same request.
             if (! empty($data['written_off_override']) || trim((string) ($data['written_off_override_reason'] ?? '')) !== '') {
@@ -189,13 +191,7 @@ class LoanService
                 $this->payFee($loan, $user, $date, $backdateReason);
             }
 
-            $dates = $this->calculator->dueDates(
-                $terms['plan']['frequency'],
-                Carbon::parse($date),
-                $loan->memberGroup->centre->meeting_day,
-                count($terms['rows']),
-                (int) Setting::get('loan.first_due_after_days', $loan->branch_id),
-            );
+            $dates = app(LoanSchedule::class)->forPayout($loan);
             $balances = $this->calculator->running($terms, $terms['rows']);
             foreach ($terms['rows'] as $i => $row) {
                 $loan->installments()->create([

@@ -25,6 +25,7 @@ use App\Http\Controllers\V1\GroupLoanController;
 use App\Http\Controllers\V1\GroupLoanPaymentController;
 use App\Http\Controllers\V1\ImportController;
 use App\Http\Controllers\V1\LoanController;
+use App\Http\Controllers\V1\LoanDueDateController;
 use App\Http\Controllers\V1\LoanDocumentController;
 use App\Http\Controllers\V1\LoanExtensionController;
 use App\Http\Controllers\V1\LoanPaymentController;
@@ -373,6 +374,13 @@ Route::middleware(['auth:api'])->prefix('v1')->group(function () {
         Route::get('{id}/events', [LoanController::class, 'events']);
     });
     Route::apiResource('loans', LoanController::class);
+
+    // Due dates, chosen loan by loan
+    Route::post('loan-due-dates/preview', [LoanDueDateController::class, 'preview']);
+    Route::get('loans/{id}/due-dates', [LoanDueDateController::class, 'show']);
+    Route::put('loans/{id}/due-dates', [LoanDueDateController::class, 'update']);
+    Route::get('group-loans/{id}/due-dates', [LoanDueDateController::class, 'showGroup']);
+    Route::put('group-loans/{id}/due-dates', [LoanDueDateController::class, 'updateGroup']);
 
     // Extensions of a running loan
     Route::get('loans/{id}/extensions', [LoanExtensionController::class, 'index']);

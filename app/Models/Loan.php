@@ -18,6 +18,7 @@ class Loan extends Model
         'scaling_factor', 'rounding_unit', 'fee_type', 'base_fee', 'gst_treatment', 'gst_rate', 'gst_amount', 'total_fee',
         'net_disbursement', 'total_interest', 'total_repayment', 'total_customer_cost',
         'loan_type_id', 'loan_product_id', 'product_snapshot',
+        'schedule_method', 'planned_due_dates',
     ];
 
     protected $hidden = ['open_marker'];
@@ -81,7 +82,7 @@ class Loan extends Model
     }
 
     protected $casts = [
-        'product_snapshot' => 'array',
+        'product_snapshot' => 'array', 'planned_due_dates' => 'array',
         'principal' => 'decimal:2', 'interest_rate' => 'decimal:6',
         'fee_rate' => 'decimal:6', 'loan_date' => 'date:Y-m-d', 'scaling_factor' => 'decimal:8', 'rounding_unit' => 'decimal:2',
         'base_fee' => 'decimal:2', 'gst_rate' => 'decimal:2', 'gst_amount' => 'decimal:2', 'total_fee' => 'decimal:2',

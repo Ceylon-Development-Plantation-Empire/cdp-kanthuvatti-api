@@ -19,7 +19,6 @@ class SettingRegistry
             'centre.min_members' => [5, ['integer', 'min:1']],
             'centre.max_members' => [50, ['integer', 'min:1']],
             'working.weekend_days' => [[0], ['array', 'max:6'], ['integer', 'between:0,6', 'distinct']], // 0 = Sunday
-            'loan.first_due_after_days' => [7, ['integer', 'min:0']],
             'loan.fee_rate_ceiling' => [4, ['numeric', 'between:0,100']], // default highest percentage fee of a new plan
             'loan.fee_rate_floor' => [1, ['numeric', 'between:0,100']],
             // The limits a plan's fee must be within: a percentage fee by its rate, a fixed fee by its rupees.
@@ -51,7 +50,6 @@ class SettingRegistry
             'member.husband_required_for' => [['married'], ['array'], $word],
             'lookup.genders' => [['female', 'male', 'other'], ['array', 'min:1'], $word],
             // 1 = Monday to 7 = Sunday, the ISO week day: the days a centre may meet.
-            'lookup.meeting_days' => [[1, 2, 3, 4, 5, 6, 7], ['array', 'min:1', 'max:7'], ['integer', 'between:1,7', 'distinct']],
             // How long the sign-in cookie lives after a password change.
             'auth.cookie_minutes' => [60 * 24 * 7, ['integer', 'between:5,525600']],
             'lookup.relationships' => [['husband', 'father', 'mother', 'son', 'daughter', 'other'], ['array', 'min:1'], $word],

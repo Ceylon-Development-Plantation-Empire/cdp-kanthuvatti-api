@@ -6,9 +6,9 @@ use Illuminate\Database\Eloquent\Model;
 
 class Centre extends Model
 {
-    protected $fillable = ['branch_id', 'territory_id', 'code', 'name', 'meeting_day', 'meeting_place', 'field_officer_id', 'formed_on', 'is_active'];
+    protected $fillable = ['branch_id', 'territory_id', 'code', 'name', 'meeting_place', 'field_officer_id', 'formed_on', 'is_active'];
 
-    protected $casts = ['is_active' => 'boolean', 'meeting_day' => 'integer', 'formed_on' => 'date:Y-m-d'];
+    protected $casts = ['is_active' => 'boolean', 'formed_on' => 'date:Y-m-d'];
 
     public function branch()
     {

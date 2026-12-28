@@ -6,8 +6,10 @@ use App\Exceptions\LoanTermsException;
 use App\Models\RepaymentPlan;
 use Brick\Math\BigDecimal;
 use Brick\Math\BigRational;
+use Brick\Math\Exception\MathException;
 use Brick\Math\RoundingMode;
 use Carbon\Carbon;
+use Illuminate\Support\Collection;
 
 /**
  * The only place loan amounts are worked out. A plan gives, for each stage, its weeks, "principal each" and a weekly interest in rupees. The principal basis B is the sum of weeks x principal each; a loan L puts
@@ -70,7 +72,7 @@ class LoanCalculator
             if ($net->isNegative()) {
                 throw new LoanTermsException('The fee and GST are more than the loan.', 'principal');
             }
-        } catch (LoanTermsException|\Brick\Math\Exception\MathException $e) {
+        } catch (LoanTermsException|MathException $e) {
             if (! $lenientFee) {
                 throw $e;
             }
@@ -254,7 +256,7 @@ class LoanCalculator
      *
      * @return list<BigRational>
      */
-    private function rates(RepaymentPlan $plan, \Illuminate\Support\Collection $stages, BigDecimal $basis): array
+    private function rates(RepaymentPlan $plan, Collection $stages, BigDecimal $basis): array
     {
         return $stages->values()->map(function ($stage) use ($plan, $basis) {
             $weekly = RepaymentPlan::weeklyInterest($plan->interest_mode, $plan->weekly_interest, $stage->interest_value);
@@ -277,7 +279,7 @@ class LoanCalculator
      *
      * @param  list<BigRational>  $rates
      */
-    private function sameWeeklyInterest(array $rates, \Illuminate\Support\Collection $stages): bool
+    private function sameWeeklyInterest(array $rates, Collection $stages): bool
     {
         $weekly = array_map(fn (BigRational $rate, $stage) => $rate->dividedBy((int) $stage->duration), $rates, $stages->values()->all());
 
@@ -303,15 +305,6 @@ class LoanCalculator
         }
 
         return $out;
-    }
-
-    /** First due: the first meeting day on or after disbursement plus the waiting days. @return list<string> */
-    public function dueDates(string $frequency, Carbon $disbursedOn, int $meetingDay, int $count, int $waitDays): array
-    {
-        $first = $disbursedOn->copy()->startOfDay()->addDays($waitDays);
-        $first->addDays(($meetingDay - $first->dayOfWeekIso + 7) % 7);
-
-        return $this->datesFrom($frequency, $first, $count);
     }
 
     /** @return list<string> $count due dates, the first on $first */
