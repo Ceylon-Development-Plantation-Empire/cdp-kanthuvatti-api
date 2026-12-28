@@ -108,6 +108,9 @@ class GroupLoanController extends Controller implements HasMiddleware
 
             return response()->json(['status' => 'success', 'message' => 'Group loan calculated successfully', 'data' => [
                 'members' => count($amounts),
+                // Every member's schedule has the same instalments: what the due dates are chosen for.
+                'frequency' => reset($worked)['plan']['frequency'],
+                'installments' => count(reset($worked)['rows']),
                 'per_member' => $shared ? null : reset($worked),
                 'shares' => $shared ? collect($amounts)->map(fn (string $amount, int $memberId) => ['member_id' => $memberId]
                     + Arr::only($worked[$amount], ['principal', 'total_interest', 'total_charges', 'net_disbursement', 'total_repayment']))->values() : null,
@@ -462,7 +465,7 @@ class GroupLoanController extends Controller implements HasMiddleware
 
     private function present(GroupLoan $groupLoan, LoanCycle $cycle): GroupLoan
     {
-        $groupLoan->load(['memberGroup.centre:id,branch_id,code,name,meeting_day', 'plan:id,code,name', 'creator:id,name', 'loans.member', 'loans.events.user']);
+        $groupLoan->load(['memberGroup.centre:id,branch_id,code,name', 'plan:id,code,name', 'creator:id,name', 'loans.member', 'loans.events.user']);
         $this->stage($groupLoan, $cycle);
         $history = app(ApplicationHistory::class);
         $eligibility = app(LoanEligibility::class);

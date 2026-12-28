@@ -25,7 +25,7 @@ class CreateGroupLoanRequest extends KitFormRequest
             'shares.*.amount' => ['required', 'decimal:0,2', new WholeRupees, 'gt:0', 'max:999999999999'],
             'loan_date' => ['required', 'date_format:Y-m-d'],
             'purpose' => ['required', 'string', 'max:500'],
-        ] + CreateLoanRequest::shared();
+        ] + CreateLoanRequest::schedule() + CreateLoanRequest::shared();
     }
 
     public function withValidator(Validator $validator): void

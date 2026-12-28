@@ -19,8 +19,20 @@ class CreateLoanRequest extends KitFormRequest
             'loan_date' => [$required, 'date_format:Y-m-d'],
             'purpose' => [$required, 'string', 'max:500'],
             // The written-off exception is approved on its own endpoint once a loan exists, never by editing the loan.
-        ] + ($this->creating() ? [] : ['written_off_override' => ['prohibited'], 'written_off_override_reason' => ['prohibited']])
+        ] + ($this->creating() ? self::schedule() : []) + ($this->creating() ? [] : ['written_off_override' => ['prohibited'], 'written_off_override_reason' => ['prohibited']])
             + self::shared() + ['status' => ['prohibited']];
+    }
+
+    /** Due dates may be chosen with the loan, or saved later. */
+    public static function schedule(): array
+    {
+        return [
+            'schedule' => ['nullable', 'array'],
+            'schedule.method' => ['required_with:schedule', 'in:automatic,manual'],
+            'schedule.first_due_date' => ['nullable', 'required_if:schedule.method,automatic', 'date_format:Y-m-d'],
+            'schedule.due_dates' => ['nullable', 'required_if:schedule.method,manual', 'array', 'max:600'],
+            'schedule.due_dates.*' => ['required', 'date_format:Y-m-d'],
+        ];
     }
 
     /** The fields a single loan and a group loan ask for alike. */

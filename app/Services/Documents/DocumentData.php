@@ -138,7 +138,7 @@ class DocumentData
             'signers' => $this->signers($loan),
             'computed' => [
                 'loan_date' => $disbursed ?? $loan->loan_date,
-                'end_date' => $installments->last()?->due_date,
+                'end_date' => $installments->last()?->due_date ?? collect($loan->planned_due_dates)->map(fn (string $date) => Carbon::parse($date))->last(),
                 'term' => count($terms['rows']).' '.__("application.{$period}", [], $locale),
             ],
             'custom' => ['loan' => $this->customValues($loan)],
@@ -159,10 +159,11 @@ class DocumentData
         }
         $data['branch_id'] = $loan->branch_id;
 
-        // Before payout there are no dates yet: the agreed amounts are printed with the date left open.
+        // Before payout the planned dates are printed; a loan with none has the date left open.
+        $planned = $loan->planned_due_dates ?? [];
         $rows = $installments->isNotEmpty()
             ? $installments->map(fn ($r) => ['s' => $r->stage_no, 'no' => $r->installment_no, 'due' => $this->date($r->due_date), 'p' => $r->principal_due, 'i' => $r->interest_due, 'f' => $r->fee_due])
-            : collect($terms['rows'])->map(fn (array $r) => ['s' => $r['stage_no'], 'no' => $r['installment_no'], 'due' => '', 'p' => $r['principal'], 'i' => $r['interest'], 'f' => $r['fee']]);
+            : collect($terms['rows'])->values()->map(fn (array $r, int $i) => ['s' => $r['stage_no'], 'no' => $r['installment_no'], 'due' => isset($planned[$i]) ? $this->date(Carbon::parse($planned[$i])) : '', 'p' => $r['principal'], 'i' => $r['interest'], 'f' => $r['fee']]);
         $running = app(LoanCalculator::class)->running($terms, $rows->map(fn (array $r) => ['principal' => $r['p'], 'stage_no' => $r['s']]));
         $repaid = [];
         $soFar = BigDecimal::zero();

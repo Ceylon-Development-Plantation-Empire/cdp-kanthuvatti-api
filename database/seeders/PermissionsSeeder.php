@@ -321,6 +321,9 @@ class PermissionsSeeder extends Seeder
             ['name' => 'Loan Product Default Override', 'group_name' => 'Loan Management Permissions'],
             ['name' => 'Loan Extension Request', 'group_name' => 'Loan Management Permissions'],
             ['name' => 'Loan Extension Approve', 'group_name' => 'Loan Management Permissions'],
+            ['name' => 'Set Automatic Loan Schedule', 'group_name' => 'Loan Management Permissions'],
+            ['name' => 'Set Manual Loan Schedule', 'group_name' => 'Loan Management Permissions'],
+            ['name' => 'Update Loan Due Dates', 'group_name' => 'Loan Management Permissions'],
 
             ['name' => 'Member Group View Leader', 'group_name' => 'Member Group Management Permissions'],
             ['name' => 'Member Group Leader History', 'group_name' => 'Member Group Management Permissions'],

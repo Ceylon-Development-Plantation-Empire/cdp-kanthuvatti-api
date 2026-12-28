@@ -665,14 +665,18 @@ class LoanController extends Controller implements HasMiddleware
             // Before payout there are no instalments yet: the agreed terms are shown, without dates.
             $rows = $loan->installments()->get();
             $dated = $rows->isNotEmpty();
+            $planned = $dated ? null : $loan->planned_due_dates;
             $rows = $dated ? $rows->toArray() : $loan->terms_snapshot['rows'];
+            if ($planned) {
+                $rows = array_map(fn (array $row, int $i) => $row + ['due_date' => $planned[$i] ?? null], $rows, array_keys($rows));
+            }
             // Opening and closing principal and the rate slab of every week.
             $running = app(LoanCalculator::class)->running($loan->terms_snapshot, array_map(
                 fn (array $row) => ['principal' => $row['principal_due'] ?? $row['principal'], 'stage_no' => $row['stage_no']], $rows,
             ));
             $rows = array_map(fn (array $row) => $row + ['instalment' => (string) BigDecimal::of((string) ($row['principal_due'] ?? $row['principal']))
                 ->plus((string) ($row['interest_due'] ?? $row['interest']))->toScale(2)], $rows);
-            $data = ['dated' => $dated, 'rows' => array_map(fn (array $row, array $more) => $more + $row, $rows, $running)]
+            $data = ['dated' => $dated, 'planned' => (bool) $planned, 'rows' => array_map(fn (array $row, array $more) => $more + $row, $rows, $running)]
                 + ['summary' => app(LoanSummary::class)->for($loan)];
 
             return response()->json(['status' => 'success', 'message' => 'Schedule retrieved successfully', 'data' => $data], 200);
@@ -731,7 +735,7 @@ class LoanController extends Controller implements HasMiddleware
 
     private function present(Loan $loan, CustomValues $custom, LoanCycle $cycle): Loan
     {
-        $loan->load(['member', 'memberGroup.centre:id,branch_id,code,name,meeting_day', 'plan:id,code,name', 'witnesses', 'creator:id,name', 'rateOverrider:id,name', 'events.user']);
+        $loan->load(['member', 'memberGroup.centre:id,branch_id,code,name', 'plan:id,code,name', 'witnesses', 'creator:id,name', 'rateOverrider:id,name', 'events.user']);
         foreach ($cycle->summary($loan) as $key => $value) {
             $loan->setAttribute($key, $value);
         }
