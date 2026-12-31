@@ -20,8 +20,7 @@ class UpdateBranchRequest extends FormRequest
         return [
             'name' => 'sometimes|string|max:255',
             'code' => 'sometimes|string|max:20|unique:branches,code,'.$id,
-            'district_id' => ['nullable', 'exists:districts,id'],
-            'transactions_enabled' => ['sometimes', 'boolean'],
+            'group_id' => 'nullable|exists:groups,id',
             'address_line1' => 'sometimes|string|max:255',
             'address_line2' => 'nullable|string|max:255',
             'city' => 'sometimes|string|max:100',

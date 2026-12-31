@@ -2,26 +2,27 @@
 
 namespace App\Models;
 
-use Illuminate\Database\Eloquent\Factories\HasFactory;
+use App\Support\Status;
 use Illuminate\Database\Eloquent\Model;
 
 class DocumentTemplate extends Model
 {
-    use HasFactory;
+    // Status is not fillable: only TemplateService publishes and archives.
+    protected $fillable = ['code', 'name', 'kind', 'version', 'layout', 'requires_signed_copy', 'change_note', 'based_on_id', 'created_by'];
 
-    protected $fillable = [
-        'code',
-        'version',
-        'paper',
-        'orientation',
-        'requires_signed_copy',
-        'is_active',
-        'effective_from',
-    ];
+    protected $hidden = ['published_marker'];
 
-    protected $casts = [
-        'paper' => 'string',
-        'orientation' => 'string',
-        'requires_signed_copy' => 'boolean',
-    ];
+    protected $attributes = ['status' => Status::DRAFT];
+
+    protected $casts = ['layout' => 'array', 'requires_signed_copy' => 'boolean', 'version' => 'integer', 'published_at' => 'datetime'];
+
+    public function creator()
+    {
+        return $this->belongsTo(User::class, 'created_by');
+    }
+
+    public function publisher()
+    {
+        return $this->belongsTo(User::class, 'published_by');
+    }
 }

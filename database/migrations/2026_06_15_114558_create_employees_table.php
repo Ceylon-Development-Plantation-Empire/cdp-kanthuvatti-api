@@ -18,6 +18,7 @@ return new class extends Migration
             $table->string('full_name');
             $table->string('name_with_initials');
             $table->string('employee_code')->unique()->nullable();
+            $table->foreignId('reporting_manager_id')->nullable()->constrained('employees')->nullOnDelete();
 
             // Org and Territory connections
             $table->foreignId('province_id')->nullable()->constrained('provinces')->nullOnDelete();
@@ -28,17 +29,17 @@ return new class extends Migration
             $table->foreignId('designation_id')->constrained('designations')->cascadeOnDelete();
 
             $table->enum('employee_type', ['permanent', 'contract', 'internship', 'probation']);
-            $table->enum('id_type', ['aadhaar', 'pan', 'voter_id', 'other']);
+            $table->enum('id_type', ['nic', 'passport', 'driving_license', 'other']);
             $table->string('id_number')->unique();
-            $table->date('date_of_birth')->nullable();
-            $table->string('email')->unique()->nullable();
+            $table->date('date_of_birth');
+            $table->string('email')->unique();
             $table->string('phone')->nullable();
             $table->string('address_line_1')->nullable();
             $table->string('city')->nullable();
             $table->string('state')->nullable();
-            $table->string('country')->default('India');
+            $table->string('country')->default('Sri Lanka');
             $table->string('postal_code')->nullable();
-            $table->string('phone_primary')->nullable();
+            $table->string('phone_primary');
             $table->string('phone_secondary')->nullable();
             $table->boolean('have_whatsapp')->default(false);
             $table->string('whatsapp_number')->nullable();

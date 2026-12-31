@@ -47,6 +47,10 @@ class DocumentTypeController extends Controller implements HasMiddleware
                 $query->where('is_active', $request->boolean('is_active'));
             }
 
+            if (in_array($request->input('applies_to'), ['member', 'loan', 'both'], true)) {
+                $query->where('applies_to', $request->input('applies_to'));
+            }
+
             if ($request->has('is_required')) {
                 $query->where('is_required', $request->boolean('is_required'));
             }
@@ -201,8 +205,12 @@ class DocumentTypeController extends Controller implements HasMiddleware
     public function getDocumentTypeList()
     {
         try {
-            $documentTypes = DocumentType::active()->orderBy('document_name', 'asc')
-                ->get(['id', 'document_name', 'slug', 'is_required']);
+            // ?applies_to=member|loan returns the types collected there (a type for "both" is in each).
+            $where = request('applies_to');
+            $documentTypes = DocumentType::active()
+                ->when(in_array($where, ['member', 'loan'], true), fn ($q) => $q->whereIn('applies_to', [$where, 'both']))
+                ->orderBy('document_name', 'asc')
+                ->get(['id', 'document_name', 'slug', 'description', 'applies_to', 'is_required', 'allowed_mimes', 'max_upload_kb', 'is_reusable']);
 
             return response()->json([
                 'status' => 'success',

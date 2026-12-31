@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class Employee extends Model
@@ -18,6 +19,7 @@ class Employee extends Model
         'full_name',
         'name_with_initials',
         'employee_code',
+        'reporting_manager_id',
         'province_id',
         'region_id',
         'zonal_id',
@@ -44,31 +46,6 @@ class Employee extends Model
         'joined_at',
         'is_active',
     ];
-
-    // The plaintext id_number column is legacy: never written, never serialised.
-    protected $hidden = ['id_number', 'id_number_enc', 'id_number_hash', 'id_number_last4'];
-
-    protected $appends = ['id_number_masked'];
-
-    /** Write-only: stores the encrypted value, keyed hash and last 4 digits, never the plain number. */
-    public function setIdNumberAttribute(?string $value): void
-    {
-        $this->attributes['id_number_enc'] = $value === null ? null : \App\Support\SensitiveValue::encrypt($value);
-        $this->attributes['id_number_hash'] = $value === null ? null : \App\Support\SensitiveValue::hash($value);
-        $this->attributes['id_number_last4'] = $value === null ? null : \App\Support\SensitiveValue::last4($value);
-    }
-
-    public function getIdNumberMaskedAttribute(): ?string
-    {
-        return \App\Support\SensitiveValue::mask($this->attributes['id_number_last4'] ?? null);
-    }
-
-    public function revealIdNumber(): ?string
-    {
-        $encrypted = $this->attributes['id_number_enc'] ?? null;
-
-        return $encrypted ? \App\Support\SensitiveValue::decrypt($encrypted) : null;
-    }
 
     protected $casts = [
         'is_active' => 'boolean',
@@ -111,6 +88,22 @@ class Employee extends Model
     public function user(): HasOne
     {
         return $this->hasOne(User::class);
+    }
+
+    /**
+     * Get the reporting manager of the employee.
+     */
+    public function reportingManager(): BelongsTo
+    {
+        return $this->belongsTo(Employee::class, 'reporting_manager_id');
+    }
+
+    /**
+     * Get the subordinates reporting to this employee.
+     */
+    public function subordinates(): HasMany
+    {
+        return $this->hasMany(Employee::class, 'reporting_manager_id');
     }
 
     /**
@@ -159,5 +152,60 @@ class Employee extends Model
     public function designation(): BelongsTo
     {
         return $this->belongsTo(Designation::class);
+    }
+
+    /**
+     * Get the historical reporting manager changes for this employee.
+     */
+    public function hierarchyHistories(): HasMany
+    {
+        return $this->hasMany(EmployeeHierarchyHistory::class, 'employee_id');
+    }
+
+    /**
+     * Resolve reporting manager as of a specific date.
+     */
+    public function resolveReportingManagerAsOf(string $date): ?Employee
+    {
+        $history = EmployeeHierarchyHistory::where('employee_id', $this->id)
+            ->asOf($date)
+            ->with('reportingManager')
+            ->first();
+
+        return $history ? $history->reportingManager : null;
+    }
+
+    /**
+     * Resolve direct subordinates as of a specific date.
+     */
+    public function resolveSubordinatesAsOf(string $date)
+    {
+        $histories = EmployeeHierarchyHistory::where('reporting_manager_id', $this->id)
+            ->asOf($date)
+            ->with('employee')
+            ->get();
+
+        return $histories->map(fn ($h) => $h->employee)->filter();
+    }
+
+    /**
+     * Get all user IDs associated with subordinate employees (recursive).
+     */
+    public function getAllDescendantUserIds(): array
+    {
+        $userIds = [];
+        $subordinates = Employee::where('reporting_manager_id', $this->id)->get();
+
+        foreach ($subordinates as $subordinate) {
+            $subUser = User::where('employee_id', $subordinate->id)->first();
+            if ($subUser) {
+                $userIds[] = $subUser->id;
+                $userIds = array_merge($userIds, $subUser->getAllDescendantIds());
+            } else {
+                $userIds = array_merge($userIds, $subordinate->getAllDescendantUserIds());
+            }
+        }
+
+        return $userIds;
     }
 }

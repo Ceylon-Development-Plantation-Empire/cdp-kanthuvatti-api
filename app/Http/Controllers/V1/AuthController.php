@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\V1;
 
 use App\Http\Controllers\Controller;
+use App\Models\Employee;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -40,6 +41,14 @@ class AuthController extends Controller
                 ->orWhere('email', $loginVal)
                 ->first();
 
+            // Fallback: search employee by id_number
+            if (! $user) {
+                $employee = Employee::where('id_number', $loginVal)->first();
+                if ($employee) {
+                    $user = User::where('employee_id', $employee->id)->first();
+                }
+            }
+
             if (! $user || ! Hash::check($passwordVal, $user->password)) {
                 return response()->json([
                     'status' => 'error',
@@ -65,7 +74,7 @@ class AuthController extends Controller
                 Auth::guard('api')->logout();
 
                 return response()->json([
-                    'status' => 'error',
+                    'success' => false,
                     'message' => 'No admin role assigned. Please contact Super Admin.',
                 ], 403);
             }
@@ -84,11 +93,27 @@ class AuthController extends Controller
                 'lax'
             );
 
+            $user->load(['roles' => function ($query) {
+                $query->select('id', 'name')
+                    ->with(['permissions' => function ($query) {
+                        $query->select('id', 'name');
+                    }]);
+            }]);
+
+            if ($user->relationLoaded('roles')) {
+                $user->roles->each->makeHidden(['pivot']);
+                $user->roles->each(function ($role) {
+                    if ($role->relationLoaded('permissions')) {
+                        $role->permissions->each->makeHidden(['pivot']);
+                    }
+                });
+            }
+
             return response()->json([
                 'status' => 'success',
                 'message' => 'Login successful',
                 'data' => [
-                    'user' => new \App\Http\Resources\AuthUserResource($user),
+                    'user' => $user,
                     'token_type' => 'bearer',
                     'expires_in' => config('jwt.ttl') * 60,
                 ],
@@ -127,48 +152,6 @@ class AuthController extends Controller
         }
     }
 
-    public function changePassword(\App\Http\Requests\ChangePasswordRequest $request)
-    {
-        $user = $request->user();
-        $user->forceFill([
-            'password' => $request->validated('password'),
-            'must_change_password' => false,
-        ])->save();
-
-        return response()->json(['status' => 'success', 'message' => 'Password changed'], 200);
-    }
-
-    /**
-     * Refresh JWT access token
-     */
-    public function refresh()
-    {
-        /** @var \PHPOpenSourceSaver\JWTAuth\JWTGuard $guard */
-        $guard = Auth::guard('api');
-        $token = $guard->refresh();
-
-        $cookie = cookie(
-            'auth_token',
-            $token,
-            60 * 24 * 7,
-            '/',
-            null,
-            true,
-            true,
-            false,
-            'lax'
-        );
-
-        return response()->json([
-            'status' => 'success',
-            'message' => 'Token refreshed',
-            'data' => [
-                'token_type' => 'bearer',
-                'expires_in' => config('jwt.ttl') * 60,
-            ],
-        ], 200)->cookie($cookie);
-    }
-
     /**
      * Get authenticated admin user
      */
@@ -177,11 +160,27 @@ class AuthController extends Controller
         try {
             $user = auth('api')->user();
 
+            $user->load(['roles' => function ($query) {
+                $query->select('id', 'name')
+                    ->with(['permissions' => function ($query) {
+                        $query->select('id', 'name');
+                    }]);
+            }]);
+
+            if ($user->relationLoaded('roles')) {
+                $user->roles->each->makeHidden(['pivot']);
+                $user->roles->each(function ($role) {
+                    if ($role->relationLoaded('permissions')) {
+                        $role->permissions->each->makeHidden(['pivot']);
+                    }
+                });
+            }
+
             return response()->json([
                 'status' => 'success',
                 'message' => 'User details fetched successfully',
                 'data' => [
-                    'user' => new \App\Http\Resources\AuthUserResource($user),
+                    'user' => $user,
                 ],
             ], 200);
         } catch (\Throwable $th) {

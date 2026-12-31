@@ -8,12 +8,15 @@
     "require": {
         "php": "^8.3",
         "brick/math": "0.14",
+        "cdp/kanthuvatti-provider": "1.0.0",
         "dedoc/scramble": "^0.13.55",
         "intervention/image": "^4.4",
+        "khanamiryan/qrcode-detector-decoder": "^2.0",
         "laravel/framework": "^12.0",
         "laravel/horizon": "^5.52",
-        "laravel/sanctum": "^4.0",
         "laravel/tinker": "^2.10.1",
+        "league/flysystem-aws-s3-v3": "^3.0",
+        "league/flysystem-sftp-v3": "^3.0",
         "mpdf/mpdf": "^8.3",
         "mpdf/qrcode": "^1.2",
         "openspout/openspout": "^5.3",
@@ -89,5 +92,11 @@
         }
     },
     "minimum-stability": "stable",
-    "prefer-stable": true
+    "prefer-stable": true,
+    "repositories": {
+        "kanthuvatti": {
+            "type": "path",
+            "url": "packages/kanthuvatti-provider"
+        }
+    }
 }

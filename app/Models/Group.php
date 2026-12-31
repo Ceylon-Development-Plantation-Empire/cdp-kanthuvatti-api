@@ -2,47 +2,55 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Group extends Model
 {
     use HasFactory;
 
     protected $fillable = [
-        'centre_id',
-        'branch_id',
-        'code',
         'name',
-        'gender_policy',
-        'repayment_frequency',
-        'repayment_weekday',
-        'repayment_month_day',
-        'fixed_tenure_periods',
-        'formed_on',
+        'code',
+        'description',
         'is_active',
     ];
 
     protected $casts = [
-        'gender_policy' => 'string',
-        'repayment_frequency' => 'string',
-        'repayment_weekday' => 'integer',
-        'repayment_month_day' => 'integer',
-        'fixed_tenure_periods' => 'integer',
+        'is_active' => 'boolean',
     ];
 
-    public function centre()
+    /**
+     * Scope a query to only include active groups.
+     */
+    public function scopeActive(Builder $query): Builder
     {
-        return $this->belongsTo(Centre::class);
+        return $query->where('is_active', true);
     }
 
-    public function branch()
+    /**
+     * Scope a query to search groups by name, code, or description.
+     */
+    public function scopeSearch(Builder $query, ?string $search): Builder
     {
-        return $this->belongsTo(Branch::class);
+        if (empty($search)) {
+            return $query;
+        }
+
+        return $query->where(function (Builder $q) use ($search) {
+            $q->where('name', 'like', "%{$search}%")
+                ->orWhere('code', 'like', "%{$search}%")
+                ->orWhere('description', 'like', "%{$search}%");
+        });
     }
 
-    public function members()
+    /**
+     * Get the branches associated with this group.
+     */
+    public function branches(): HasMany
     {
-        return $this->hasMany(Member::class);
+        return $this->hasMany(Branch::class);
     }
 }

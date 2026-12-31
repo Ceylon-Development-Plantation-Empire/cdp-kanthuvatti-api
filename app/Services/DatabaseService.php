@@ -57,20 +57,12 @@ class DatabaseService
             $mysqldump = '"'.$mysqldump.'"';
         }
 
-        // Credentials go in a temporary option file: a --password argument is visible in the process list.
-        $optionFile = tempnam(sys_get_temp_dir(), 'dump');
-        chmod($optionFile, 0600);
-        file_put_contents($optionFile, sprintf(
-            "[client]\nuser=\"%s\"\npassword=\"%s\"\n",
-            addcslashes((string) $username, '\\"'),
-            addcslashes((string) $password, '\\"'),
-        ));
-
-        // --defaults-extra-file must be the first option.
+        // Construct the mysqldump command
         $command = sprintf(
-            '%s %s --host=%s --port=%s %s > %s',
+            '%s --user=%s %s --host=%s --port=%s %s > %s',
             $mysqldump,
-            escapeshellarg('--defaults-extra-file='.$optionFile),
+            escapeshellarg($username),
+            $password !== null && $password !== '' ? '--password='.escapeshellarg($password) : '',
             escapeshellarg($host),
             escapeshellarg($port),
             escapeshellarg($database),
@@ -79,11 +71,7 @@ class DatabaseService
 
         $output = [];
         $returnVar = 0;
-        try {
-            exec($command, $output, $returnVar);
-        } finally {
-            @unlink($optionFile);
-        }
+        exec($command, $output, $returnVar);
 
         if ($returnVar !== 0) {
             $this->logActivity(

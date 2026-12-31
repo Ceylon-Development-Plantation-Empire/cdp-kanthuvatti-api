@@ -2,315 +2,266 @@
 
 namespace App\Services;
 
-use App\Exceptions\BusinessException;
-use App\Models\GeneratedDocument;
+use App\Exceptions\RuleException;
 use App\Models\Loan;
-use App\Models\LoanConfigGroup;
+use App\Models\LoanEvent;
 use App\Models\LoanPayment;
-use App\Models\LoanProduct;
 use App\Models\Member;
 use App\Models\RepaymentPlan;
+use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
+/** Entering a loan and paying it out. Amounts come only from LoanCalculator. */
 class LoanService
 {
-    public function __construct(private SchedulePreview $schedule, private LoanCalculator $calculator) {}
+    private const TERMS = ['repayment_plan_id', 'principal', 'loan_date'];
+
+    public function __construct(
+        private readonly LoanCalculator $calculator,
+        private readonly NumberGenerator $numbers,
+        private readonly CustomValues $custom,
+        private readonly PaymentService $payments,
+        private readonly ProductRules $products,
+    ) {}
 
     /**
-     * An application that is filled in but not stored, so the form can be previewed while typing.
+     * The terms as they would be saved. All pricing comes from the plan; the product only says what may be chosen.
+     * With $saving the product is locked and marked as used, so call it inside a transaction.
      *
-     * @param  array<string, mixed>  $data  validated input
+     * @return array{plan: RepaymentPlan, snapshot: array<string, mixed>, product: array<string, mixed>}
      */
-    public function draft(Member $member, array $data, ?Loan $loan = null): Loan
+    public function terms(array $data, string $loanType, ?User $user = null, bool $saving = false, bool $withProduct = true): array
     {
-        $config = LoanConfigGroup::findOrFail($data['config_group_id']);
-        $plan = RepaymentPlan::findOrFail($data['plan_id']);
-        $start = Carbon::parse($data['loan_date']);
-        $result = $this->calculator->calculate($config, $plan, $data['principal'], $start);
-        $loan ??= new Loan(['status' => 'draft', 'applied_on' => today()]);
+        $plan = RepaymentPlan::with('stages')->findOrFail($data['repayment_plan_id']);
+        if (! in_array($plan->loan_type, [$loanType, 'both'], true)) {
+            throw new RuleException("This plan is not for {$loanType} loans.", 'repayment_plan_id');
+        }
+        $product = $withProduct ? $this->products->resolve($data, $loanType, $plan, $user, $saving) : [];
+        $snapshot = $this->calculator->calculate($plan, (string) $data['principal'], Carbon::parse($data['loan_date']));
 
-        $loan->fill([
-            'member_id' => $member->id,
-            'branch_id' => $member->branch_id,
-            'group_id' => $member->group_id,
-            'centre_id' => $member->group?->centre_id,
-            'loan_config_group_id' => $config->id,
-            'repayment_plan_id' => $plan->id,
-            'config_version' => $config->version,
-            'config_snapshot' => $result,
-            'principal' => $result['principal'],
-            'tenure_periods' => $result['installments'],
-            'repayment_frequency' => $plan->frequency,
-            'total_interest' => $result['total_interest'],
-            'total_payable' => $result['total_repayment'],
-            'documentation_fee' => $result['documentation_fee'],
-            'loan_date' => $start,
-            'maturity_on' => SchedulePreview::dueDate($start, $plan->frequency, $result['installments']),
-            'purpose_text' => $data['purpose'] ?? null,
-            'amount_words' => $data['amount_words'] ?? null,
-            'place' => $data['place'] ?? null,
-        ]);
-        $loan->setRelation('member', $member);
-        $loan->setRelation('witnesses', collect(['witness_1', 'witness_2'])
-            ->map(fn (string $key) => new \App\Models\LoanWitness(['name' => $data[$key] ?? '']))
-            ->filter(fn ($witness) => $witness->name !== null && $witness->name !== '')
-            ->values());
-
-        return $loan;
+        return ['plan' => $plan, 'snapshot' => $snapshot, 'product' => $product];
     }
 
-    public function save(Member $member, array $data, int $userId, ?Loan $loan = null, ?int $groupLoanId = null): Loan
+    public function create(array $data, User $user, ?int $groupLoanId = null): Loan
     {
-        if ($loan?->group_loan_id) {
-            throw new BusinessException('A group loan keeps the same terms for every member. Cancel this loan instead of editing it.');
-        }
-        if (! $groupLoanId && LoanConfigGroup::whereKey($data['config_group_id'])->value('loan_type') !== 'individual') {
-            throw new BusinessException('Choose a loan scheme made for individual loans.', 422);
-        }
-        if ($loan && $loan->status !== 'draft') {
-            throw new BusinessException('Only a draft application can be edited.');
-        }
-        if ($member->status !== 'ACTIVE') {
-            throw new BusinessException('Only an active member can apply for a loan.', 422);
-        }
-        $open = Loan::where('member_id', $member->id)->whereNotNull('active_key')->when($loan, fn ($q) => $q->whereKeyNot($loan->id));
-        if ($open->exists()) {
-            throw new BusinessException($groupLoanId ? __(':name already has an open loan.', ['name' => \App\Support\Localized::name($member)]) : 'This member already has an open loan.');
-        }
-
-        return DB::transaction(function () use ($member, $data, $userId, $loan, $groupLoanId) {
-            $isNew = $loan === null;
-            $draft = $this->draft($member, $data, $loan);
-            $witnesses = $draft->witnesses;
-            if ($isNew) {
-                $draft->loan_no = 'NEW-'.Str::uuid();
-                $draft->created_by = $userId;
-                $draft->group_loan_id = $groupLoanId;
+        return DB::transaction(function () use ($data, $user, $groupLoanId) {
+            $member = Member::lockForUpdate()->findOrFail($data['member_id']);
+            app(LoanCycle::class)->requireActiveMember($member);
+            if ($member->hasOpenLoan()) {
+                throw new RuleException("Member {$member->member_no} already has an open loan.", 'member_id');
             }
-            // Force a new updated_at: a form printed before this edit is no longer valid.
-            $draft->updated_at = now();
-            $draft->save();
-            if ($isNew) {
-                $draft->update(['loan_no' => sprintf('L%06d', $draft->id)]);
-                $this->history($draft, 'draft', 'draft', $userId, 'Application created');
-            }
+            $eligibility = app(LoanEligibility::class);
+            // The group row is locked for share: a group cannot be closed while this loan is being made.
+            $eligibility->assertGroupOpenForNewLoan($member->member_group_id);
+            $branchId = $member->memberGroup->centre->branch_id;
 
-            $draft->witnesses()->delete();
-            foreach ($witnesses as $order => $witness) {
-                $draft->witnesses()->create(['name' => $witness->name, 'sort_order' => $order]);
+            $loan = Loan::create($this->columns($data, $groupLoanId ? 'group' : 'individual', $user) + [
+                'loan_no' => $this->numbers->next('loan', $branchId),
+                'member_id' => $member->id,
+                'member_group_id' => $member->member_group_id,
+                'branch_id' => $branchId,
+                'group_loan_id' => $groupLoanId,
+                'purpose' => $data['purpose'],
+                'place' => $data['place'] ?? null,
+                'created_by' => $user->id,
+            ]);
+            $this->witnesses($loan, $data['witnesses'] ?? []);
+            $this->custom->save('loan', $loan, $data['custom_fields'] ?? null, $user->id);
+            $this->event($loan, 'created', null, $user);
+            if (! empty($data['schedule'])) {
+                app(LoanSchedule::class)->plan($loan, $data['schedule'], $user);
+            }
+            // A loan is made even when the member owes a written-off loan; it cannot be submitted until an exception is approved.
+            // Someone who holds the permission may approve it in the same request.
+            if (! empty($data['written_off_override']) || trim((string) ($data['written_off_override_reason'] ?? '')) !== '') {
+                $eligibility->grantLocked($loan, $user, $data['written_off_override_reason'] ?? null, true, $data['written_off_override_ref'] ?? (string) Str::uuid());
             }
 
-            return $draft->load(['witnesses']);
+            return $loan;
         });
     }
 
-    /** The latest printed form, if it still matches the application. */
-    public function currentForm(Loan $loan): ?GeneratedDocument
+    /** Terms can change while forming; afterwards only the custom fields, until the review is done. */
+    public function update(Loan $loan, array $data, User $user): Loan
     {
-        $form = GeneratedDocument::where(['documentable_type' => Loan::class, 'documentable_id' => $loan->id])->latest('id')->first();
+        return DB::transaction(function () use ($loan, $data, $user) {
+            $loan = Loan::lockForUpdate()->findOrFail($loan->id);
+            $custom = $data['custom_fields'] ?? null;
+            $others = array_diff_key($data, ['custom_fields' => 1]);
 
-        return $form && Carbon::parse($form->generated_at)->gte($loan->updated_at->startOfSecond()) ? $form : null;
-    }
-
-    public function submit(Loan $loan, int $userId): Loan
-    {
-        return $this->transition($loan, ['draft'], function (Loan $locked) use ($userId) {
-            $form = $this->currentForm($locked);
-            if (! $form || ! in_array($form->signed_status, ['uploaded', 'verified'], true)) {
-                throw new BusinessException('Print the form, get it signed and upload the signed copy first.');
+            if (! in_array($loan->status, ['forming', 'review'], true)) {
+                throw new RuleException("A {$loan->status} loan cannot be changed.");
             }
-            $locked->approved_levels = 0;
+            if ($others) {
+                if ($loan->status !== 'forming') {
+                    throw new RuleException('Only custom fields can change once a loan is in review.');
+                }
+                if ($loan->group_loan_id) {
+                    throw new RuleException('The terms of a group loan belong to the group loan.');
+                }
+                $current = [
+                    'repayment_plan_id' => $loan->repayment_plan_id, 'principal' => $loan->principal,
+                    'loan_date' => $loan->loan_date->toDateString(), 'loan_product_id' => $loan->loan_product_id,
+                ];
+                // The recorded product stays as it was unless the product or the plan is changed: an edit of the
+                // amount or the date must not fail because the product has since been switched off.
+                $reproduct = (array_key_exists('loan_product_id', $others) && (int) $others['loan_product_id'] !== (int) $loan->loan_product_id)
+                    || (isset($others['repayment_plan_id']) && (int) $others['repayment_plan_id'] !== (int) $loan->repayment_plan_id);
+                $changes = $reproduct || array_intersect_key($others, array_flip(self::TERMS))
+                    ? $this->columns(array_merge($current, $others), 'individual', $user, $reproduct)
+                    : [];
+                // The reason of an override can be corrected on its own, by someone who may override.
+                $reason = trim((string) ($others['override_reason'] ?? ''));
+                $recorded = $loan->product_snapshot;
+                if (! $reproduct && ($recorded['overridden'] ?? false) && $reason !== '' && $reason !== $recorded['override_reason']) {
+                    if (! $user->can(ProductRules::OVERRIDE)) {
+                        throw new RuleException('You do not have permission to use a plan other than the product default.', 'override_reason', 403);
+                    }
+                    $changes['product_snapshot'] = ['override_reason' => $reason, 'override_by' => ['id' => $user->id, 'name' => $user->name]] + $recorded;
+                }
+                $loan->update($changes + array_intersect_key($others, ['purpose' => 1, 'place' => 1]));
+                if (array_key_exists('witnesses', $others)) {
+                    $loan->witnesses()->delete();
+                    $this->witnesses($loan, $others['witnesses'] ?? []);
+                }
+            }
+            $this->custom->save('loan', $loan, $custom, $user->id);
+            $this->event($loan, 'updated', $loan->status, $user);
 
-            return $this->move($locked, 'in_approval', $userId, 'Submitted for approval');
+            return $loan;
         });
     }
 
-    public function approve(Loan $loan, int $userId, ?string $remarks): Loan
+    /** The fee of an upfront plan, collected before the money goes out. */
+    public function collectFee(Loan $loan, User $user, ?string $date = null, ?string $backdateReason = null, ?string $key = null): Loan
     {
-        return $this->transition($loan, ['in_approval'], function (Loan $locked) use ($userId, $remarks) {
-            if ((int) $locked->created_by === $userId) {
-                throw new BusinessException('You cannot approve an application you created.', 403);
-            }
-            if ($this->approvedBy($locked, $userId)) {
-                throw new BusinessException('You have already approved this application.', 403);
-            }
-            $level = $locked->approved_levels + 1;
-            $this->decide($locked, $userId, $level, 'approved', $remarks);
-            $locked->approved_levels = $level;
+        return DB::transaction(function () use ($loan, $user, $date, $backdateReason, $key) {
+            $loan = Loan::lockForUpdate()->findOrFail($loan->id);
+            // The same request sent twice finds the fee the first one took.
+            if ($key && $same = LoanPayment::where('idempotency_key', $key)->first()) {
+                if ($same->loan_id !== $loan->id || $same->payment_type !== 'fee') {
+                    throw new RuleException('This key was used for another payment.', 'idempotency_key');
+                }
 
-            if ($level < Loan::APPROVAL_LEVELS) {
-                $locked->timestamps = false;
-                $locked->save();
-                $this->history($locked, 'in_approval', 'in_approval', $userId, "Approved at level {$level}");
-
-                return $locked;
+                return $loan;
             }
-            $locked->approved_on = today();
+            if ($loan->terms_snapshot['fee_collect'] !== 'upfront') {
+                throw new RuleException('This plan does not collect the fee upfront.');
+            }
+            if ($loan->status !== 'approved') {
+                throw new RuleException('The fee is collected on an approved loan.');
+            }
+            if ($loan->payments()->live()->where('payment_type', 'fee')->exists()) {
+                throw new RuleException('The fee has already been collected.');
+            }
+            $date = Backdate::resolve($date, $backdateReason, $user, $loan->branch_id, $this->lastStep($loan), 'collected_on');
+            $this->payFee($loan, $user, $date, $backdateReason, $key);
 
-            return $this->move($locked, 'approved', $userId, 'Final approval');
+            return $loan;
         });
     }
 
-    public function reject(Loan $loan, int $userId, string $remarks): Loan
+    public function disburse(Loan $loan, User $user, string $mode, ?string $reference, ?string $date = null, ?string $backdateReason = null, ?string $key = null): Loan
     {
-        return $this->transition($loan, ['in_approval'], function (Loan $locked) use ($userId, $remarks) {
-            $this->decide($locked, $userId, $locked->approved_levels + 1, 'rejected', $remarks);
+        return DB::transaction(function () use ($loan, $user, $mode, $reference, $date, $backdateReason, $key) {
+            $loan = Loan::lockForUpdate()->findOrFail($loan->id);
+            // The same request sent twice finds the payout the first one made.
+            if ($key && $same = LoanEvent::where('idempotency_key', $key)->first()) {
+                if ($same->loan_id !== $loan->id) {
+                    throw new RuleException('This key was used for another loan.', 'idempotency_key');
+                }
 
-            return $this->move($locked, 'rejected', $userId, $remarks);
-        });
-    }
+                return $loan;
+            }
+            if ($loan->status !== 'approved') {
+                throw new RuleException("A {$loan->status} loan cannot be disbursed.");
+            }
+            app(LoanCycle::class)->requireActiveMember($loan->member);
+            app(LoanEligibility::class)->assertLoanMayProceed($loan);
+            $terms = $loan->terms_snapshot;
 
-    public function sendBack(Loan $loan, int $userId, string $remarks): Loan
-    {
-        return $this->transition($loan, ['in_approval'], function (Loan $locked) use ($userId, $remarks) {
-            $this->decide($locked, $userId, $locked->approved_levels + 1, 'returned', $remarks);
-            $locked->approved_levels = 0;
+            $fee = $loan->payments()->live()->where('payment_type', 'fee')->first();
+            if ($terms['fee_collect'] === 'upfront' && ! $fee) {
+                throw new RuleException('Collect the fee before disbursing.');
+            }
+            $date = Backdate::resolve($date, $backdateReason, $user, $loan->branch_id, max($this->lastStep($loan), $fee?->collected_on->toDateString()), 'disbursed_on');
+            if ($terms['fee_collect'] === 'deduct' && (float) $terms['total_charges'] > 0) {
+                $this->payFee($loan, $user, $date, $backdateReason);
+            }
 
-            return $this->move($locked, 'draft', $userId, 'Sent back: '.$remarks);
-        });
-    }
-
-    public function cancel(Loan $loan, int $userId, string $remarks): Loan
-    {
-        return $this->transition($loan, ['draft', 'in_approval', 'approved'], fn (Loan $locked) => $this->move($locked, 'cancelled', $userId, $remarks));
-    }
-
-    public function disburse(Loan $loan, int $userId, string $date): Loan
-    {
-        return $this->transition($loan, ['approved'], function (Loan $locked) use ($userId, $date) {
-            $start = Carbon::parse($date);
-            // The figures agreed at application are used; only the due dates follow the pay-out date.
-            $rows = $locked->config_snapshot['rows'] ?? $this->legacyRows($locked);
-
-            foreach ($rows as $row) {
-                $locked->installments()->create([
-                    'installment_no' => $row['installment_no'],
-                    'due_date' => SchedulePreview::dueDate($start, $locked->repayment_frequency, $row['installment_no']),
-                    'stage_name' => $row['stage'] ?? null,
-                    'principal_due' => $row['principal'],
-                    'interest_due' => $row['interest'],
-                    'fee_due' => $row['fee'] ?? 0,
-                    'total_due' => $row['total'],
-                    'status' => 'due',
+            $dates = app(LoanSchedule::class)->forPayout($loan);
+            $balances = $this->calculator->running($terms, $terms['rows']);
+            foreach ($terms['rows'] as $i => $row) {
+                $loan->installments()->create([
+                    'opening_principal' => $balances[$i]['opening'], 'closing_principal' => $balances[$i]['closing'],
+                    'installment_no' => $row['installment_no'], 'stage_no' => $row['stage_no'], 'due_date' => $dates[$i],
+                    'principal_due' => $row['principal'], 'interest_due' => $row['interest'], 'fee_due' => $row['fee'],
                 ]);
             }
-            // An up-front fee is collected before pay-out, so paying out records it as received.
-            if (($locked->config_snapshot['fee_collect'] ?? null) === 'upfront' && $locked->documentation_fee > 0) {
-                LoanPayment::create(['loan_id' => $locked->id, 'amount' => $locked->documentation_fee, 'paid_on' => $start, 'received_by' => $userId]);
-            }
-            $locked->disbursed_on = $start;
-            $locked->first_due_on = SchedulePreview::dueDate($start, $locked->repayment_frequency, 1);
-            $locked->maturity_on = SchedulePreview::dueDate($start, $locked->repayment_frequency, $locked->tenure_periods);
 
-            return $this->move($locked, 'disbursed', $userId, 'Disbursed');
+            // A loan entered before the totals were columns gets them now, from the terms it was agreed on.
+            if ($loan->total_customer_cost === null) {
+                $loan->fill(Loan::totals($terms, $loan->plan));
+            }
+            $loan->fill(['payout_mode' => $mode, 'payout_reference' => $reference]);
+            $this->payments->move($loan, 'disbursed', 'disbursed', $user, $backdateReason, $date, $key);
+
+            return $loan;
         });
     }
 
-    /** Money received goes to the oldest instalment first: fee, then interest, then principal. */
-    public function pay(Loan $loan, string $amount, string $date, int $userId): Loan
+    /** @return array<string, mixed> the loan's terms columns */
+    private function columns(array $data, string $loanType, User $user, bool $withProduct = true): array
     {
-        return $this->transition($loan, ['disbursed'], function (Loan $locked) use ($amount, $date, $userId) {
-            $cents = fn (mixed $value) => (int) round((float) $value * 100);
-            $left = $cents($amount);
-            $rows = $locked->installments()->where('status', '!=', 'paid')->get();
-            $owed = $rows->sum(fn ($i) => $cents($i->total_due) - $cents($i->fee_paid) - $cents($i->interest_paid) - $cents($i->principal_paid));
-            if ($left > $owed) {
-                throw new BusinessException(__('Only :amount is still owed on this loan.', ['amount' => number_format($owed / 100, 2, '.', '')]), 422);
-            }
-            LoanPayment::create(['loan_id' => $locked->id, 'amount' => $amount, 'paid_on' => $date, 'received_by' => $userId]);
+        ['plan' => $plan, 'snapshot' => $snapshot, 'product' => $product] = $this->terms($data, $loanType, $user, true, $withProduct);
 
-            foreach ($rows as $row) {
-                if ($left === 0) {
-                    break;
-                }
-                $open = 0;
-                foreach (['fee', 'interest', 'principal'] as $part) {
-                    $due = $cents($row->{"{$part}_due"}) - $cents($row->{"{$part}_paid"});
-                    $take = min($due, $left);
-                    $row->{"{$part}_paid"} = ($cents($row->{"{$part}_paid"}) + $take) / 100;
-                    $left -= $take;
-                    $open += $due - $take;
-                }
-                if ($open === 0) {
-                    $row->status = 'paid';
-                    $row->settled_on = $date;
-                }
-                $row->save();
-            }
-
-            if (! $locked->installments()->where('status', '!=', 'paid')->exists()) {
-                $locked->closed_on = $date;
-
-                return $this->move($locked, 'closed', $userId, 'Fully repaid');
-            }
-
-            return $locked;
-        });
+        return [
+            'repayment_plan_id' => $plan->id,
+            'plan_version' => $plan->version,
+            'terms_snapshot' => $snapshot,
+            'principal' => $snapshot['principal'],
+            'interest_rate' => $snapshot['interest_rate'],
+            'fee_rate' => $snapshot['fee_rate'],
+            'loan_date' => $data['loan_date'],
+        ] + $product + Loan::totals($snapshot, $plan);
     }
 
-    /** Loans made from the old loan products. */
-    private function legacyRows(Loan $loan): array
+    private function witnesses(Loan $loan, array $witnesses): void
     {
-        $product = (new LoanProduct)->forceFill($loan->product_snapshot);
-
-        return array_map(fn (array $r) => [
-            'installment_no' => $r['period'], 'principal' => $r['principal'], 'interest' => $r['interest'], 'total' => $r['installment'],
-        ], $this->schedule->build($product, $loan->principal, $loan->tenure_periods)['rows']);
+        foreach (array_values($witnesses) as $i => $witness) {
+            $loan->witnesses()->create(['witness_no' => $i + 1] + $witness);
+        }
     }
 
-    /** Approvals since the last time the application was sent back. */
-    public function approvedBy(Loan $loan, int $userId): bool
+    /** The day of the latest thing done to the loan: nothing after it may be dated earlier. */
+    private function lastStep(Loan $loan): string
     {
-        $lastReturn = (int) $loan->approvals()->where('decision', 'returned')->max('id');
-
-        return $loan->approvals()->where('id', '>', $lastReturn)->where('decision', 'approved')->where('approver_user_id', $userId)->exists();
+        return $loan->events()->reorder('id', 'desc')->first()->occurred_at->timezone('Asia/Kolkata')->toDateString();
     }
 
-    /** @param  list<string>  $from */
-    private function transition(Loan $loan, array $from, \Closure $action): Loan
+    private function payFee(Loan $loan, User $user, string $date, ?string $reason, ?string $key = null): void
     {
-        return DB::transaction(function () use ($loan, $from, $action) {
-            // Locked so two people cannot act on the same level at once.
-            $locked = Loan::whereKey($loan->id)->lockForUpdate()->firstOrFail();
-            if (! in_array($locked->status, $from, true)) {
-                throw new BusinessException(__('This action is not allowed while the loan is :status.', ['status' => __(str_replace('_', ' ', $locked->status))]));
-            }
-
-            return $action($locked);
-        });
-    }
-
-    private function decide(Loan $loan, int $userId, int $level, string $decision, ?string $remarks): void
-    {
-        $loan->approvals()->create([
-            'level' => $level,
-            'approver_user_id' => $userId,
-            'decision' => $decision,
-            'remarks' => $remarks,
-            'decided_at' => today(),
+        $loan->payments()->create([
+            'receipt_no' => $this->numbers->next('receipt', $loan->branch_id),
+            'payment_type' => 'fee',
+            'amount' => $loan->terms_snapshot['total_charges'],
+            'gst_amount' => $loan->terms_snapshot['gst'],
+            'collected_on' => $date,
+            'reason' => $reason,
+            'payer_member_id' => $loan->member_id,
+            'collected_by' => $user->id,
+            'entered_by' => $user->id,
+            'idempotency_key' => $key,
         ]);
     }
 
-    private function move(Loan $loan, string $to, int $userId, string $reason): Loan
+    private function event(Loan $loan, string $event, ?string $from, User $user): void
     {
-        $from = $loan->status;
-        $loan->status = $to;
-        // Status changes must not make the printed form look outdated.
-        $loan->timestamps = $to === 'draft';
-        $loan->save();
-        $loan->timestamps = true;
-        $this->history($loan, $from, $to, $userId, $reason);
-
-        return $loan;
-    }
-
-    private function history(Loan $loan, string $from, string $to, int $userId, string $reason): void
-    {
-        DB::table('loan_status_history')->insert([
-            'loan_id' => $loan->id, 'from_status' => $from, 'to_status' => $to, 'reason' => $reason,
-            'changed_by' => $userId, 'changed_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+        $loan->events()->create([
+            'event' => $event, 'from_status' => $from, 'to_status' => $loan->status,
+            'user_id' => $user->id, 'occurred_at' => now(),
         ]);
     }
 }

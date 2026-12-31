@@ -15,6 +15,11 @@ return [
 
     'name' => env('APP_NAME', 'Laravel'),
 
+    // Shown on the landing page. Set APP_VERSION where the staff app is not checked out beside this one.
+    'version' => env('APP_VERSION') ?: (is_file($pkg = dirname(__DIR__, 2).'/cdp-kanthuvatti-fe/package.json')
+        ? (json_decode((string) file_get_contents($pkg), true)['version'] ?? null)
+        : null),
+
     /*
     |--------------------------------------------------------------------------
     | Application Environment

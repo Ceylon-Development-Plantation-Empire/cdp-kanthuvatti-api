@@ -2,51 +2,38 @@
 
 namespace App\Models;
 
-use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Str;
 
 class GeneratedDocument extends Model
 {
-    use HasFactory;
-
     protected $fillable = [
-        'document_no',
-        'template_id',
-        'documentable_type',
-        'documentable_id',
-        'locale',
-        'data_snapshot',
-        'file_path',
-        'sha256',
-        'pages',
-        'signed_status',
-        'generated_by',
-        'generated_at',
-        'print_count',
+        'document_no', 'scan_token', 'document_template_id', 'loan_id', 'group_loan_id', 'member_id', 'collection_sheet_id', 'locale', 'data_snapshot',
+        'file_path', 'sha256', 'pages', 'print_count', 'generated_by', 'signed_status', 'signed_file_path', 'signed_uploaded_by',
+        'signed_uploaded_at', 'signed_reviewed_by', 'signed_reviewed_at', 'signed_remarks',
     ];
 
+    // Paths stay on the server, and the snapshot holds personal details: files are only ever streamed.
+    protected $hidden = ['scan_token', 'scan_revoked_at', 'file_path', 'signed_file_path', 'data_snapshot'];
+
     protected $casts = [
-        'data_snapshot' => 'array',
-        'pages' => 'integer',
+        'data_snapshot' => 'array', 'signed_uploaded_at' => 'datetime', 'signed_reviewed_at' => 'datetime',
+        'pages' => 'integer', 'print_count' => 'integer',
     ];
 
     public function template()
     {
-        return $this->belongsTo(DocumentTemplate::class);
+        return $this->belongsTo(DocumentTemplate::class, 'document_template_id');
     }
 
-    /** The branch that owns the member or loan this document was printed for. */
-    public function branchId(): ?int
+    public function generator()
     {
-        return match ($this->documentable_type) {
-            Member::class => Member::withTrashed()->find($this->documentable_id)?->branch_id,
-            Loan::class => Loan::find($this->documentable_id)?->branch_id,
-            default => null,
-        };
+        return $this->belongsTo(User::class, 'generated_by');
     }
 
-    public function signers()
+    protected static function booted(): void
     {
-        return $this->hasMany(DocumentSigner::class);
+        // Every printed form has a code, however its row is made.
+        static::creating(fn (GeneratedDocument $document) => $document->scan_token ??= Str::random(32));
     }
 }

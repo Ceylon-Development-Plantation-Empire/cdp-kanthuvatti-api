@@ -38,13 +38,10 @@ class DatabaseController extends Controller implements HasMiddleware
     }
 
     /**
-     * Export the database and download the SQL dump file (Super Admin only).
-     * A raw dump holds every column, including password hashes and encrypted ID numbers.
+     * Export the database and download the SQL dump file (Protected).
      */
     public function export(): BinaryFileResponse|JsonResponse
     {
-        abort_unless(request()->user()->hasRole('Super Admin'), 403, 'Only a Super Admin can download a full database dump.');
-
         try {
             $filePath = $this->databaseService->export();
             $filename = basename($filePath);
@@ -96,7 +93,7 @@ class DatabaseController extends Controller implements HasMiddleware
     public function exportTable(Request $request, string $table): StreamedResponse|JsonResponse
     {
         try {
-            $exportData = $this->dataExportService->exportTableToCsv($table, $request->query());
+            $exportData = $this->dataExportService->exportTableToCsv($table);
 
             if (! $exportData) {
                 return response()->json([
@@ -146,10 +143,10 @@ class DatabaseController extends Controller implements HasMiddleware
     /**
      * Export all tables as a single Excel file with real data.
      */
-    public function exportAllTables(Request $request): BinaryFileResponse|StreamedResponse|JsonResponse
+    public function exportAllTables(): BinaryFileResponse|StreamedResponse|JsonResponse
     {
         try {
-            $filePath = $this->dataExportService->exportAllToExcel($request->query());
+            $filePath = $this->dataExportService->exportAllToExcel();
             $filename = basename($filePath);
 
             $this->logActivity('DATA_EXPORT_ALL', 'DataExport', "Exported all tables to Excel: {$filename}", [

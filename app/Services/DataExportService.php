@@ -11,33 +11,21 @@ class DataExportService
     use ActivityLogTrait;
 
     /**
-     * Only these tables can be exported. Add a table here after checking its columns.
+     * Internal system tables that should not be exported.
      *
      * @var array<string>
      */
-    protected array $exportableTables = [
-        'branches',
-        'countries',
-        'departments',
-        'designations',
-        'districts',
-        'document_types',
-        'employees',
-        'model_has_permissions',
-        'model_has_roles',
-        'permissions',
-        'provinces',
-        'regions',
-        'role_has_permissions',
-        'roles',
-        'users',
-        'zonals',
+    protected array $excludedTables = [
+        'migrations',
+        'failed_jobs',
+        'job_batches',
+        'jobs',
+        'personal_access_tokens',
+        'sessions',
+        'password_reset_tokens',
+        'cache',
+        'cache_locks',
     ];
-
-    /**
-     * Columns matching this pattern never leave the database, and cannot be filtered on.
-     */
-    protected string $sensitiveColumns = '/password|token|secret|otp|id_number|aadhaar|pan_|^pan$|bank_account/i';
 
     /**
      * Get all exportable tables from the database with record counts.
@@ -65,7 +53,7 @@ class DataExportService
      *
      * @return array{table: string, record_count: int, headers: array, data: array, filename: string}|null
      */
-    public function exportTableToCsv(string $table, array $filters = []): ?array
+    public function exportTableToCsv(string $table): ?array
     {
         $exportableTables = $this->resolveExportableTables();
 
@@ -73,18 +61,7 @@ class DataExportService
             return null;
         }
 
-        $columns = $this->visibleColumns($table);
-        $query = DB::table($table)->select($columns);
-
-        // Apply filters if provided
-        foreach ($filters as $column => $value) {
-            if (! in_array($column, $columns, true)) {
-                continue;
-            }
-            $query->where($column, $value);
-        }
-
-        $records = $query->get();
+        $records = DB::table($table)->get();
         $count = $records->count();
 
         if ($count === 0) {
@@ -112,7 +89,7 @@ class DataExportService
      *
      * @return string Absolute file path to the generated Excel file
      */
-    public function exportAllToExcel(array $filters = []): string
+    public function exportAllToExcel(): string
     {
         $directory = storage_path('app/exports');
         if (! file_exists($directory)) {
@@ -141,23 +118,15 @@ class DataExportService
         $tables = $this->resolveExportableTables();
 
         foreach ($tables as $table) {
-            $visible = $this->visibleColumns($table);
-            $query = DB::table($table)->select($visible);
-            foreach ((array) ($filters[$table] ?? []) as $column => $value) {
-                if (in_array($column, $visible, true)) {
-                    $query->where($column, $value);
-                }
-            }
-
             // Sheet names in Excel: max 31 characters, cannot contain / \ ? * : [ ]
             $sheetName = substr(str_replace(['/', '\\', '?', '*', ':', '[', ']'], '_', $table), 0, 31);
-            $records = $query->get();
+            $records = DB::table($table)->get();
 
             fwrite($handle, ' <Worksheet ss:Name="'.htmlspecialchars($sheetName, ENT_XML1, 'UTF-8')."\">\n");
             fwrite($handle, "  <Table>\n");
 
             if ($records->isEmpty()) {
-                $columns = $visible;
+                $columns = Schema::getColumnListing($table);
                 fwrite($handle, "   <Row ss:StyleID=\"Header\">\n");
                 foreach ($columns as $column) {
                     fwrite($handle, '    <Cell><Data ss:Type="String">'.htmlspecialchars((string) $column, ENT_XML1, 'UTF-8')."</Data></Cell>\n");
@@ -194,23 +163,30 @@ class DataExportService
     }
 
     /**
-     * Allow-listed tables that exist in this database.
+     * Resolve list of exportable tables excluding system/internal tables.
      *
      * @return array<string>
      */
     protected function resolveExportableTables(): array
     {
-        return array_values(array_filter($this->exportableTables, fn (string $table) => Schema::hasTable($table)));
-    }
+        $connection = DB::connection();
+        $databaseName = $connection->getDatabaseName();
 
-    /**
-     * @return array<string>
-     */
-    protected function visibleColumns(string $table): array
-    {
-        return array_values(array_filter(
-            Schema::getColumnListing($table),
-            fn (string $column) => ! preg_match($this->sensitiveColumns, $column),
-        ));
+        $rawTables = $connection->select('SHOW TABLES');
+        $key = "Tables_in_{$databaseName}";
+        $tables = [];
+
+        foreach ($rawTables as $rawTable) {
+            $tableObj = (array) $rawTable;
+            $tableName = $tableObj[$key] ?? array_values($tableObj)[0] ?? null;
+
+            if ($tableName && ! in_array($tableName, $this->excludedTables, true)) {
+                $tables[] = $tableName;
+            }
+        }
+
+        sort($tables);
+
+        return $tables;
     }
 }

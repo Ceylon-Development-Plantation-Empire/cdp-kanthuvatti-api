@@ -61,12 +61,4 @@ class Province extends Model
     {
         return $this->hasMany(Zonal::class);
     }
-
-    /**
-     * Get the districts associated with this province.
-     */
-    public function districts(): HasMany
-    {
-        return $this->hasMany(\App\Models\Territory\District::class);
-    }
 }

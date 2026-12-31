@@ -2,285 +2,756 @@
 
 namespace App\Http\Controllers\V1;
 
+use App\Exceptions\LoanTermsException;
+use App\Exceptions\RuleException;
 use App\Http\Controllers\Controller;
+use App\Http\Requests\ApproveLoanRequest;
+use App\Http\Requests\CloseLoanRequest;
+use App\Http\Requests\CollectFeeRequest;
+use App\Http\Requests\CreateLoanRequest;
+use App\Http\Requests\DisburseLoanRequest;
+use App\Http\Requests\PreviewLoanRequest;
+use App\Http\Requests\ReasonRequest;
+use App\Http\Requests\RescheduleLoanRequest;
+use App\Http\Requests\UpdateLoanRequest;
+use App\Http\Requests\WrittenOffOverrideRequest;
+use App\Models\ApprovalLevel;
 use App\Models\Loan;
-use App\Models\Member;
-use App\Services\Access\BranchScope;
-use App\Services\Document\DocumentService;
+use App\Services\ApplicationHistory;
+use App\Services\CustomValues;
+use App\Services\LoanCalculator;
+use App\Services\LoanCycle;
+use App\Services\LoanEligibility;
 use App\Services\LoanService;
+use App\Services\LoanServicing;
+use App\Services\LoanSummary;
+use App\Services\PaymentService;
+use App\Support\Status;
 use App\Traits\ActivityLogTrait;
-use App\Traits\ApiResponse;
+use Brick\Math\BigDecimal;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Routing\Controllers\HasMiddleware;
 use Illuminate\Routing\Controllers\Middleware;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class LoanController extends Controller implements HasMiddleware
 {
-    use ActivityLogTrait, ApiResponse;
-
-    public function __construct(private BranchScope $scope, private LoanService $loans, private DocumentService $documents) {}
+    use ActivityLogTrait;
 
     public static function middleware(): array
     {
         return [
-            new Middleware('permission:loans.view', only: ['index', 'show', 'schedule', 'transactions']),
-            new Middleware('permission:loans.create', only: ['store']),
-            new Middleware('permission:loans.edit', only: ['update']),
-            new Middleware('permission:loans.create|loans.edit', only: ['preview']),
-            new Middleware('permission:loans.submit', only: ['submit']),
-            new Middleware('permission:documents.print', only: ['printDocuments']),
-            new Middleware('permission:loans.approve', only: ['approve']),
-            new Middleware('permission:loans.reject', only: ['reject']),
-            new Middleware('permission:loans.send_back', only: ['sendBack']),
-            new Middleware('permission:loans.fees.collect', only: ['collectFee']),
-            new Middleware('permission:collections.create', only: ['pay']),
-            new Middleware('permission:loans.disburse', only: ['disburse']),
-            new Middleware('permission:loans.reschedule', only: ['reschedule']),
-            new Middleware('permission:loans.cancel', only: ['cancel']),
-            new Middleware('permission:loans.write_off', only: ['writeOff']),
-            new Middleware('permission:documents.view', only: ['documents']),
+            new Middleware('permission:Loan Index', only: ['index', 'show', 'schedule', 'payments', 'events']),
+            new Middleware('permission:Loan Create', only: ['preview', 'store']),
+            new Middleware('permission:Loan Update', only: ['update']),
+            new Middleware('permission:Loan Delete', only: ['destroy']),
+            new Middleware('permission:Loan Submit', only: ['submit']),
+            new Middleware('permission:Loan Review', only: ['review']),
+            new Middleware('permission:Loan Put On Hold', only: ['hold']),
+            new Middleware('permission:Loan Reopen Request', only: ['reopenRequest']),
+            new Middleware('permission:Loan Reopen Approve', only: ['reopenAccept', 'reopenRefuse']),
+            new Middleware('permission:Loan Reject', only: ['reject']),
+            new Middleware('permission:Loan Cancel', only: ['cancel']),
+            new Middleware('permission:Loan Collect Fee', only: ['collectFee']),
+            new Middleware('permission:Loan Disburse', only: ['disburse']),
+            new Middleware('permission:Loan Reschedule', only: ['reschedule']),
+            new Middleware('permission:Loan Write Off', only: ['writeOff']),
+            new Middleware('permission:Loan Close', only: ['close']),
+            // The balance a member owes on written-off loans, for a form that is about to make a loan.
+            new Middleware('permission:Loan Create|Group Loan Create', only: ['eligibility']),
+            new Middleware('permission:Loan Written Off Override', only: ['writtenOffOverride']),
+            // Which level is next depends on the loan; holding none at all is refused before looking it up.
+            new Middleware(function ($request, $next) {
+                $levels = ApprovalLevel::with('permission')->where('applies_to', 'loan')->where('is_active', true)->get();
+                abort_unless($levels->contains(fn (ApprovalLevel $level) => $request->user()->can($level->permission->name)), 403, 'You may not approve loans.');
+
+                return $next($request);
+            }, only: ['approve']),
         ];
     }
 
-    public function index(Request $request)
+    public function index(Request $request, CustomValues $custom, LoanCycle $cycle)
     {
-        $search = $request->string('search')->trim()->value();
+        try {
+            $query = Loan::query();
+            foreach (['status', 'member_id', 'member_group_id', 'branch_id', 'group_loan_id', 'repayment_plan_id'] as $column) {
+                if ($request->filled($column)) {
+                    $query->where($column, $request->input($column));
+                }
+            }
+            if ($request->filled('centre_id')) {
+                $query->whereHas('memberGroup', fn ($q) => $q->where('centre_id', $request->centre_id));
+            }
+            if ($request->filled('search')) {
+                $query->where(fn ($q) => $q->where('loan_no', 'like', "%{$request->search}%")
+                    ->orWhereHas('member', fn ($m) => $m->search($request->search)));
+            }
+            $custom->filter($query, 'loan', $request->input('cf'));
+            $query->with(['member:id,member_no,name_ta,name_en', 'memberGroup:id,code,name', 'creator:id,name', 'events.user'])->orderByDesc('id');
+            $perPage = min($request->integer('per_page', 15), 100);
+            // Only what this user can act on now: the step a loan waits for is a permission the user holds.
+            if ($request->boolean('waiting_for_me')) {
+                $mine = $query->whereIn('status', Status::LOAN_OPEN)->get()
+                    ->filter(function (Loan $loan) use ($cycle, $request) {
+                        $step = $cycle->summary($loan)['waiting_for'] ?? ($loan->status === Status::APPROVED ? 'Loan Disburse' : null);
 
-        $page = Loan::with('member')
-            ->whereIn('branch_id', $this->scope->ids())
-            ->when($request->filled('status'), fn ($q) => $q->where('status', $request->input('status')))
-            ->when($request->filled('member_id'), fn ($q) => $q->where('member_id', $request->integer('member_id')))
-            ->when($search !== '', fn ($q) => $q->where(fn ($w) => $w
-                ->where('loan_no', 'like', "{$search}%")
-                ->orWhereHas('member', fn ($m) => $m->where('name_ta', 'like', "%{$search}%")->orWhere('name_en', 'like', "%{$search}%")->orWhere('member_no', 'like', "{$search}%"))))
-            ->latest('id')
-            ->paginate(min($request->integer('per_page', 15), 100));
+                        return $step && $request->user()->can($step);
+                    })->values();
+                $page = max(1, $request->integer('page', 1));
+                $loans = new LengthAwarePaginator($mine->forPage($page, $perPage)->values(), $mine->count(), $perPage, $page, ['path' => $request->url()]);
+            } else {
+                $loans = $query->paginate($perPage);
+            }
+            $custom->presentList($loans->getCollection());
+            $loans->getCollection()->each(function (Loan $loan) use ($cycle) {
+                foreach ($cycle->summary($loan) as $key => $value) {
+                    $loan->setAttribute($key, $value);
+                }
+                $loan->member->setAppends([]);
+                $loan->makeHidden('terms_snapshot')->unsetRelation('events');
+            });
 
-        $page->through(fn (Loan $loan) => $this->summary($loan));
-
-        return $this->success($page, 'Loans retrieved');
-    }
-
-    public function show(Request $request, string $id)
-    {
-        $loan = $this->find($id)->load(['member', 'witnesses', 'installments', 'approvals.approver:id,name']);
-        $user = $request->user();
-        $form = $this->loans->currentForm($loan);
-        $waiting = $loan->status === 'in_approval';
-
-        return $this->success([
-            ...$this->summary($loan),
-            'config_group_id' => $loan->loan_config_group_id,
-            'plan_id' => $loan->repayment_plan_id,
-            'group_loan_id' => $loan->group_loan_id,
-            'calculation' => $loan->config_snapshot,
-            'documentation_fee' => $loan->documentation_fee,
-            'total_interest' => $loan->total_interest,
-            'purpose' => $loan->purpose_text,
-            'amount_words' => $loan->amount_words,
-            'place' => $loan->place,
-            'witness_1' => $loan->witnesses->get(0)?->name,
-            'witness_2' => $loan->witnesses->get(1)?->name,
-            'maturity_on' => $loan->maturity_on?->toDateString(),
-            'disbursed_on' => $loan->disbursed_on?->toDateString(),
-            'approved_levels' => $loan->approved_levels,
-            'approval_levels' => Loan::APPROVAL_LEVELS,
-            'can_approve' => $waiting && (int) $loan->created_by !== $user->id && ! $this->loans->approvedBy($loan, $user->id),
-            'form_status' => $form?->signed_status,
-            'installments' => $loan->installments->map(fn ($i) => [
-                'installment_no' => $i->installment_no,
-                'due_date' => substr((string) $i->due_date, 0, 10),
-                'principal_due' => $i->principal_due,
-                'interest_due' => $i->interest_due,
-                'total_due' => $i->total_due,
-                'stage' => $i->stage_name,
-                'fee_due' => $i->fee_due,
-                'paid' => round($i->principal_paid + $i->interest_paid + $i->fee_paid, 2),
-                'status' => match (true) {
-                    $i->status === 'paid' => 'paid',
-                    substr((string) $i->due_date, 0, 10) < today()->toDateString() => 'overdue',
-                    $i->principal_paid + $i->interest_paid + $i->fee_paid > 0 => 'partial',
-                    default => 'due',
-                },
-            ]),
-            'history' => DB::table('loan_status_history')->leftJoin('users', 'users.id', '=', 'loan_status_history.changed_by')
-                ->where('loan_id', $loan->id)->orderByDesc('loan_status_history.id')
-                ->get(['loan_status_history.id', 'to_status', 'reason', 'changed_at', 'users.name as by']),
-        ], 'Loan retrieved');
-    }
-
-    public function store(Request $request)
-    {
-        $data = $this->validated($request);
-        $loan = $this->loans->save($this->member($data['member_id']), $data, $request->user()->id);
-        $this->logActivity('CREATE', 'Loan', "Created loan application: {$loan->loan_no}");
-
-        return $this->created($this->summary($loan), 'Application saved');
-    }
-
-    public function update(Request $request, string $id)
-    {
-        $loan = $this->find($id);
-        $data = $this->validated($request);
-        $loan = $this->loans->save($this->member($data['member_id']), $data, $request->user()->id, $loan);
-        $this->logActivity('UPDATE', 'Loan', "Updated loan application: {$loan->loan_no}");
-
-        return $this->success($this->summary($loan), 'Application updated');
-    }
-
-    /** The application form as it will print, from what is on screen. Nothing is stored. */
-    public function preview(Request $request)
-    {
-        $data = $this->validated($request);
-        $member = $this->member($data['member_id']);
-        $loan = $this->loans->draft($member, $data);
-        [$pdf] = $this->documents->render($member, ['code' => 'loan_application', 'locale' => app()->getLocale()], 'PREVIEW', $loan);
-
-        return response($pdf->bytes, 200, ['Content-Type' => 'application/pdf', 'Content-Disposition' => 'inline; filename="preview.pdf"']);
-    }
-
-    /** Creates the printable form, or returns the one that still matches the application. */
-    public function printDocuments(Request $request, string $id)
-    {
-        $loan = $this->find($id);
-        abort_unless($loan->status === 'draft', 409, 'The form can only be printed while the application is a draft.');
-        $document = $this->loans->currentForm($loan);
-        // An unsigned form in the other language is printed again; a signed one is kept.
-        if (! $document || ($document->signed_status === 'awaiting' && $document->locale !== app()->getLocale())) {
-            $document = $this->documents->generate($loan->member, ['code' => 'loan_application', 'locale' => app()->getLocale()], $request->user()->id, $loan->load('witnesses'));
-            $this->logActivity('GENERATE', 'Document', "Generated application form: {$document->document_no}");
+            return response()->json(['status' => 'success', 'message' => 'Loans retrieved successfully', 'data' => $loans], 200);
+        } catch (LoanTermsException $e) {
+            return (new RuleException($e->getMessage(), $e->field, $e->status, $e->replace))->respond();
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to retrieve loans',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
         }
-
-        return $this->success($document->only(['id', 'document_no', 'signed_status']), 'Form ready');
     }
 
-    public function submit(Request $request, string $id)
+    public function eligibility(Request $request, LoanEligibility $eligibility)
     {
-        return $this->moved($this->loans->submit($this->find($id), $request->user()->id), 'SUBMIT', 'Submitted for approval');
+        try {
+            $request->validate(['member_ids' => ['required', 'array', 'min:1', 'max:200'], 'member_ids.*' => ['integer', 'exists:members,id']]);
+
+            return response()->json(['status' => 'success', 'message' => 'Eligibility retrieved successfully', 'data' => $eligibility->forMembers($request->input('member_ids'), $request->user())], 200);
+        } catch (ValidationException $e) {
+            throw $e;
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to retrieve eligibility',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    public function approve(Request $request, string $id)
+    /** Approve the written-off exception for this loan only. The permission is checked again inside, from the signed-in user. */
+    public function writtenOffOverride(WrittenOffOverrideRequest $request, string $id, LoanEligibility $eligibility, CustomValues $custom, LoanCycle $cycle)
     {
-        $remarks = $request->validate(['remarks' => ['nullable', 'string', 'max:500']])['remarks'] ?? null;
+        try {
+            $loan = Loan::find($id);
+            if (! $loan) {
+                return response()->json(['status' => 'error', 'message' => 'Loan not found'], 404);
+            }
+            if ($loan->group_loan_id) {
+                throw new RuleException('This loan is part of a group loan: act on the group loan.');
+            }
+            DB::transaction(fn () => $eligibility->grant($loan, $request->user(), $request->validated('reason')), 3); // a deadlock victim runs again, whole
 
-        return $this->moved($this->loans->approve($this->find($id), $request->user()->id, $remarks), 'APPROVE', 'Approved');
+            return response()->json(['status' => 'success', 'message' => 'Written-off override approved successfully', 'data' => $this->present($loan->fresh(), $custom, $cycle)], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to approve the override',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    public function reject(Request $request, string $id)
+    public function preview(PreviewLoanRequest $request, LoanService $loans)
     {
-        return $this->moved($this->loans->reject($this->find($id), $request->user()->id, $this->reason($request)), 'REJECT', 'Rejected');
+        try {
+            ['snapshot' => $snapshot] = $loans->terms($request->validated(), 'individual', $request->user());
+
+            return response()->json(['status' => 'success', 'message' => 'Loan calculated successfully', 'data' => $snapshot], 200);
+        } catch (LoanTermsException $e) {
+            return (new RuleException($e->getMessage(), $e->field, $e->status, $e->replace))->respond();
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to preview the loan',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    public function sendBack(Request $request, string $id)
+    public function store(CreateLoanRequest $request, LoanService $loans, CustomValues $custom, LoanCycle $cycle)
     {
-        return $this->moved($this->loans->sendBack($this->find($id), $request->user()->id, $this->reason($request)), 'SEND_BACK', 'Sent back');
+        try {
+            $data = $request->validated() + ['custom_fields' => $request->input('custom_fields')];
+            $loan = $loans->create($data, $request->user());
+            $this->logActivity('CREATE', 'Loan', "Created loan: {$loan->loan_no}", $request->validated());
+
+            return response()->json(['status' => 'success', 'message' => 'Loan created successfully', 'data' => $this->present($loan, $custom, $cycle)], 201);
+        } catch (LoanTermsException $e) {
+            return (new RuleException($e->getMessage(), $e->field, $e->status, $e->replace))->respond();
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to create loan',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    public function cancel(Request $request, string $id)
+    public function show(string $id, CustomValues $custom, LoanCycle $cycle)
     {
-        return $this->moved($this->loans->cancel($this->find($id), $request->user()->id, $this->reason($request)), 'CANCEL', 'Cancelled');
+        try {
+            $loan = Loan::find($id);
+            if (! $loan) {
+                return response()->json(['status' => 'error', 'message' => 'Loan not found'], 404);
+            }
+
+            return response()->json(['status' => 'success', 'message' => 'Loan retrieved successfully', 'data' => $this->present($loan, $custom, $cycle)], 200);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to retrieve loan',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    public function disburse(Request $request, string $id)
+    public function update(UpdateLoanRequest $request, string $id, LoanService $loans, CustomValues $custom, LoanCycle $cycle)
     {
-        $data = $request->validate(['disbursed_on' => ['required', 'date', 'before_or_equal:today']]);
+        try {
+            $loan = Loan::find($id);
+            if (! $loan) {
+                return response()->json(['status' => 'error', 'message' => 'Loan not found'], 404);
+            }
 
-        return $this->moved($this->loans->disburse($this->find($id), $request->user()->id, $data['disbursed_on']), 'DISBURSE', 'Disbursed');
+            $data = $request->validated() + ($request->has('custom_fields') ? ['custom_fields' => $request->input('custom_fields')] : []);
+            $loan = $loans->update($loan, $data, $request->user());
+            $this->logActivity('UPDATE', 'Loan', "Updated loan: {$loan->loan_no}", $request->validated());
+
+            return response()->json(['status' => 'success', 'message' => 'Loan updated successfully', 'data' => $this->present($loan, $custom, $cycle)], 200);
+        } catch (LoanTermsException $e) {
+            return (new RuleException($e->getMessage(), $e->field, $e->status, $e->replace))->respond();
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to update loan',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    public function pay(Request $request, string $id)
+    public function destroy(string $id)
     {
-        $data = $request->validate([
-            'amount' => ['required', 'numeric', 'decimal:0,2', 'min:0.01'],
-            'paid_on' => ['required', 'date', 'before_or_equal:today'],
-        ]);
-        $loan = $this->loans->pay($this->find($id), (string) $data['amount'], $data['paid_on'], $request->user()->id);
+        try {
+            // Layer 2 (spec 5F): the route permission is not enough for this action.
+            if (! auth('api')->user()->hasRole('Super Admin')) {
+                return response()->json(['status' => 'error', 'message' => 'Only Super Admin can delete loans'], 403);
+            }
 
-        return $this->moved($loan, 'PAYMENT', 'Payment recorded');
+            $loan = Loan::find($id);
+            if (! $loan) {
+                return response()->json(['status' => 'error', 'message' => 'Loan not found'], 404);
+            }
+            if ($loan->group_loan_id) {
+                throw new RuleException('This loan is part of a group loan: act on the group loan.');
+            }
+            if ($loan->status !== Status::FORMING) {
+                throw new RuleException("A {$loan->status} loan is kept. Only a forming loan can be deleted.");
+            }
+            $loan->delete();
+            $this->logActivity('DELETE', 'Loan', "Deleted loan: {$loan->loan_no}");
+
+            return response()->json(['status' => 'success', 'message' => 'Loan deleted successfully'], 200);
+        } catch (LoanTermsException $e) {
+            return (new RuleException($e->getMessage(), $e->field, $e->status, $e->replace))->respond();
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to delete loan',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
+    public function submit(Request $request, string $id, LoanCycle $cycle, CustomValues $custom)
+    {
+        try {
+            $loan = Loan::find($id);
+            if (! $loan) {
+                return response()->json(['status' => 'error', 'message' => 'Loan not found'], 404);
+            }
+            if ($loan->group_loan_id) {
+                throw new RuleException('This loan is part of a group loan: act on the group loan.');
+            }
+            $loan = $cycle->submit($loan, $request->user());
+            $this->logActivity('SUBMITTED', 'Loan', "Loan submitted: {$loan->loan_no}");
+
+            return response()->json(['status' => 'success', 'message' => 'Loan submitted successfully', 'data' => $this->present($loan, $custom, $cycle)], 200);
+        } catch (LoanTermsException $e) {
+            return (new RuleException($e->getMessage(), $e->field, $e->status, $e->replace))->respond();
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to move loan through the cycle',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
+    public function review(Request $request, string $id, LoanCycle $cycle, CustomValues $custom)
+    {
+        try {
+            $loan = Loan::find($id);
+            if (! $loan) {
+                return response()->json(['status' => 'error', 'message' => 'Loan not found'], 404);
+            }
+            if ($loan->group_loan_id) {
+                throw new RuleException('This loan is part of a group loan: act on the group loan.');
+            }
+            $loan = $cycle->review($loan, $request->user());
+            $this->logActivity('REVIEWED', 'Loan', "Loan reviewed: {$loan->loan_no}");
+
+            return response()->json(['status' => 'success', 'message' => 'Loan reviewed successfully', 'data' => $this->present($loan, $custom, $cycle)], 200);
+        } catch (LoanTermsException $e) {
+            return (new RuleException($e->getMessage(), $e->field, $e->status, $e->replace))->respond();
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to move loan through the cycle',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
+    public function approve(ApproveLoanRequest $request, string $id, LoanCycle $cycle, CustomValues $custom)
+    {
+        try {
+            $loan = Loan::find($id);
+            if (! $loan) {
+                return response()->json(['status' => 'error', 'message' => 'Loan not found'], 404);
+            }
+            if ($loan->group_loan_id) {
+                throw new RuleException('This loan is part of a group loan: act on the group loan.');
+            }
+            $loan = $cycle->approve($loan, $request->user(), $request->validated());
+            $this->logActivity('APPROVED', 'Loan', "Loan approved: {$loan->loan_no}");
+
+            return response()->json(['status' => 'success', 'message' => 'Loan approved successfully', 'data' => $this->present($loan, $custom, $cycle)], 200);
+        } catch (LoanTermsException $e) {
+            return (new RuleException($e->getMessage(), $e->field, $e->status, $e->replace))->respond();
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to move loan through the cycle',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
+    public function hold(ReasonRequest $request, string $id, LoanCycle $cycle, CustomValues $custom)
+    {
+        try {
+            $loan = Loan::find($id);
+            if (! $loan) {
+                return response()->json(['status' => 'error', 'message' => 'Loan not found'], 404);
+            }
+            if ($loan->group_loan_id) {
+                throw new RuleException('This loan is part of a group loan: act on the group loan.');
+            }
+            $loan = $cycle->hold($loan, $request->user(), $request->validated('reason'));
+            $this->logActivity('PUT_ON_HOLD', 'Loan', "Loan put on hold: {$loan->loan_no}", ['reason' => $request->validated('reason')]);
+
+            return response()->json(['status' => 'success', 'message' => 'Loan put on hold successfully', 'data' => $this->present($loan, $custom, $cycle)], 200);
+        } catch (LoanTermsException $e) {
+            return (new RuleException($e->getMessage(), $e->field, $e->status, $e->replace))->respond();
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to move loan through the cycle',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
+    public function reopenRequest(ReasonRequest $request, string $id, LoanCycle $cycle, CustomValues $custom)
+    {
+        try {
+            $loan = Loan::find($id);
+            if (! $loan) {
+                return response()->json(['status' => 'error', 'message' => 'Loan not found'], 404);
+            }
+            if ($loan->group_loan_id) {
+                throw new RuleException('This loan is part of a group loan: act on the group loan.');
+            }
+            $loan = $cycle->requestReopen($loan, $request->user(), $request->validated('reason'));
+            $this->logActivity('REOPEN_REQUESTED', 'Loan', "Loan reopen requested: {$loan->loan_no}", ['reason' => $request->validated('reason')]);
+
+            return response()->json(['status' => 'success', 'message' => 'Loan reopen requested successfully', 'data' => $this->present($loan, $custom, $cycle)], 200);
+        } catch (LoanTermsException $e) {
+            return (new RuleException($e->getMessage(), $e->field, $e->status, $e->replace))->respond();
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to move loan through the cycle',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
+    public function reopenAccept(ReasonRequest $request, string $id, LoanCycle $cycle, CustomValues $custom)
+    {
+        try {
+            $loan = Loan::find($id);
+            if (! $loan) {
+                return response()->json(['status' => 'error', 'message' => 'Loan not found'], 404);
+            }
+            if ($loan->group_loan_id) {
+                throw new RuleException('This loan is part of a group loan: act on the group loan.');
+            }
+            $loan = $cycle->acceptReopen($loan, $request->user(), $request->validated('reason'));
+            $this->logActivity('REOPENED', 'Loan', "Loan reopened: {$loan->loan_no}", ['reason' => $request->validated('reason')]);
+
+            return response()->json(['status' => 'success', 'message' => 'Loan reopened successfully', 'data' => $this->present($loan, $custom, $cycle)], 200);
+        } catch (LoanTermsException $e) {
+            return (new RuleException($e->getMessage(), $e->field, $e->status, $e->replace))->respond();
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to move loan through the cycle',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
+    public function reopenRefuse(ReasonRequest $request, string $id, LoanCycle $cycle, CustomValues $custom)
+    {
+        try {
+            $loan = Loan::find($id);
+            if (! $loan) {
+                return response()->json(['status' => 'error', 'message' => 'Loan not found'], 404);
+            }
+            if ($loan->group_loan_id) {
+                throw new RuleException('This loan is part of a group loan: act on the group loan.');
+            }
+            $loan = $cycle->refuseReopen($loan, $request->user(), $request->validated('reason'));
+            $this->logActivity('REOPEN_REFUSED', 'Loan', "Loan reopen refused: {$loan->loan_no}", ['reason' => $request->validated('reason')]);
+
+            return response()->json(['status' => 'success', 'message' => 'Loan reopen refused successfully', 'data' => $this->present($loan, $custom, $cycle)], 200);
+        } catch (LoanTermsException $e) {
+            return (new RuleException($e->getMessage(), $e->field, $e->status, $e->replace))->respond();
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to move loan through the cycle',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
+    public function reject(ReasonRequest $request, string $id, LoanCycle $cycle, CustomValues $custom)
+    {
+        try {
+            $loan = Loan::find($id);
+            if (! $loan) {
+                return response()->json(['status' => 'error', 'message' => 'Loan not found'], 404);
+            }
+            if ($loan->group_loan_id) {
+                throw new RuleException('This loan is part of a group loan: act on the group loan.');
+            }
+            $loan = $cycle->reject($loan, $request->user(), $request->validated('reason'));
+            $this->logActivity('REJECTED', 'Loan', "Loan rejected: {$loan->loan_no}", ['reason' => $request->validated('reason')]);
+
+            return response()->json(['status' => 'success', 'message' => 'Loan rejected successfully', 'data' => $this->present($loan, $custom, $cycle)], 200);
+        } catch (LoanTermsException $e) {
+            return (new RuleException($e->getMessage(), $e->field, $e->status, $e->replace))->respond();
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to move loan through the cycle',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
+    public function cancel(ReasonRequest $request, string $id, LoanCycle $cycle, CustomValues $custom)
+    {
+        try {
+            $loan = Loan::find($id);
+            if (! $loan) {
+                return response()->json(['status' => 'error', 'message' => 'Loan not found'], 404);
+            }
+            if ($loan->group_loan_id) {
+                throw new RuleException('This loan is part of a group loan: act on the group loan.');
+            }
+            $loan = $cycle->cancel($loan, $request->user(), $request->validated('reason'));
+            $this->logActivity('CANCELLED', 'Loan', "Loan cancelled: {$loan->loan_no}", ['reason' => $request->validated('reason')]);
+
+            return response()->json(['status' => 'success', 'message' => 'Loan cancelled successfully', 'data' => $this->present($loan, $custom, $cycle)], 200);
+        } catch (LoanTermsException $e) {
+            return (new RuleException($e->getMessage(), $e->field, $e->status, $e->replace))->respond();
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to cancel loan',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
+    public function collectFee(CollectFeeRequest $request, string $id, LoanService $loans)
+    {
+        try {
+            $loan = Loan::find($id);
+            if (! $loan) {
+                return response()->json(['status' => 'error', 'message' => 'Loan not found'], 404);
+            }
+
+            $loan = $loans->collectFee($loan, $request->user(), $request->validated('collected_on'), $request->validated('backdate_reason'), $request->validated('idempotency_key'));
+            $this->logActivity('COLLECT_FEE', 'Loan', "Collected the fee of loan: {$loan->loan_no}", $request->validated());
+
+            return response()->json(['status' => 'success', 'message' => 'Fee collected successfully', 'data' => $loan->payments()->live()->where('payment_type', 'fee')->first()], 201);
+        } catch (LoanTermsException $e) {
+            return (new RuleException($e->getMessage(), $e->field, $e->status, $e->replace))->respond();
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to collect fee',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
+    public function disburse(DisburseLoanRequest $request, string $id, LoanService $loans, CustomValues $custom, LoanCycle $cycle)
+    {
+        try {
+            $loan = Loan::find($id);
+            if (! $loan) {
+                return response()->json(['status' => 'error', 'message' => 'Loan not found'], 404);
+            }
+            if ($loan->group_loan_id) {
+                throw new RuleException('This loan is part of a group loan: act on the group loan.');
+            }
+            $loan = $loans->disburse($loan, $request->user(), $request->validated('payout_mode'), $request->validated('payout_reference'), $request->validated('disbursed_on'), $request->validated('backdate_reason'), $request->validated('idempotency_key'));
+            $this->logActivity('DISBURSE', 'Loan', "Disbursed loan: {$loan->loan_no}", $request->validated());
+
+            return response()->json(['status' => 'success', 'message' => 'Loan disbursed successfully', 'data' => $this->present($loan, $custom, $cycle)], 200);
+        } catch (LoanTermsException $e) {
+            return (new RuleException($e->getMessage(), $e->field, $e->status, $e->replace))->respond();
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to disburse loan',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
+    public function reschedule(RescheduleLoanRequest $request, string $id, LoanServicing $servicing, CustomValues $custom, LoanCycle $cycle)
+    {
+        try {
+            $loan = Loan::find($id);
+            if (! $loan) {
+                return response()->json(['status' => 'error', 'message' => 'Loan not found'], 404);
+            }
+            $loan = $servicing->reschedule($loan, $request->validated(), $request->user());
+            $this->logActivity('RESCHEDULED', 'Loan', "Loan rescheduled: {$loan->loan_no}", $request->validated());
+
+            return response()->json(['status' => 'success', 'message' => 'Loan rescheduled successfully', 'data' => $this->present($loan, $custom, $cycle)], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to reschedule the loan',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
+    public function writeOff(ReasonRequest $request, string $id, LoanServicing $servicing, CustomValues $custom, LoanCycle $cycle)
+    {
+        try {
+            // Layer 2 (spec 5F): the route permission is not enough for this action.
+            if (! auth('api')->user()->hasRole('Super Admin')) {
+                return response()->json(['status' => 'error', 'message' => 'Only Super Admin can write off a loan'], 403);
+            }
+
+            $loan = Loan::find($id);
+            if (! $loan) {
+                return response()->json(['status' => 'error', 'message' => 'Loan not found'], 404);
+            }
+            $loan = $servicing->writeOff($loan, $request->validated('reason'), $request->user());
+            $this->logActivity('WRITTEN_OFF', 'Loan', "Loan written off: {$loan->loan_no}", $request->validated());
+
+            return response()->json(['status' => 'success', 'message' => 'Loan written off successfully', 'data' => $this->present($loan, $custom, $cycle)], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to write off the loan',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
+    }
+
+    public function close(CloseLoanRequest $request, string $id, LoanServicing $servicing, CustomValues $custom, LoanCycle $cycle)
+    {
+        try {
+            $loan = Loan::find($id);
+            if (! $loan) {
+                return response()->json(['status' => 'error', 'message' => 'Loan not found'], 404);
+            }
+            $loan = $servicing->close($loan, $request->validated('amount'), $request->validated('reason'), $request->user());
+            $this->logActivity('CLOSED', 'Loan', "Loan closed: {$loan->loan_no}", $request->validated());
+
+            return response()->json(['status' => 'success', 'message' => 'Loan closed successfully', 'data' => $this->present($loan, $custom, $cycle)], 200);
+        } catch (RuleException $e) {
+            return $e->respond();
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to close the loan',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
     public function schedule(string $id)
     {
-        return $this->success($this->find($id)->installments, 'Schedule retrieved');
+        try {
+            $loan = Loan::find($id);
+            if (! $loan) {
+                return response()->json(['status' => 'error', 'message' => 'Loan not found'], 404);
+            }
+
+            // Before payout there are no instalments yet: the agreed terms are shown, without dates.
+            $rows = $loan->installments()->get();
+            $dated = $rows->isNotEmpty();
+            $planned = $dated ? null : $loan->planned_due_dates;
+            $rows = $dated ? $rows->toArray() : $loan->terms_snapshot['rows'];
+            if ($planned) {
+                $rows = array_map(fn (array $row, int $i) => $row + ['due_date' => $planned[$i] ?? null], $rows, array_keys($rows));
+            }
+            // Opening and closing principal and the rate slab of every week.
+            $running = app(LoanCalculator::class)->running($loan->terms_snapshot, array_map(
+                fn (array $row) => ['principal' => $row['principal_due'] ?? $row['principal'], 'stage_no' => $row['stage_no']], $rows,
+            ));
+            $rows = array_map(fn (array $row) => $row + ['instalment' => (string) BigDecimal::of((string) ($row['principal_due'] ?? $row['principal']))
+                ->plus((string) ($row['interest_due'] ?? $row['interest']))->toScale(2)], $rows);
+            $data = ['dated' => $dated, 'planned' => (bool) $planned, 'rows' => array_map(fn (array $row, array $more) => $more + $row, $rows, $running)]
+                + ['summary' => app(LoanSummary::class)->for($loan)];
+
+            return response()->json(['status' => 'success', 'message' => 'Schedule retrieved successfully', 'data' => $data], 200);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to retrieve schedule',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    public function documents(string $id)
+    public function payments(string $id)
     {
-        return $this->success(\App\Models\GeneratedDocument::where(['documentable_type' => Loan::class, 'documentable_id' => $this->find($id)->id])->latest('id')->get(['id', 'document_no', 'signed_status', 'generated_at']), 'Documents retrieved');
+        try {
+            $loan = Loan::find($id);
+            if (! $loan) {
+                return response()->json(['status' => 'error', 'message' => 'Loan not found'], 404);
+            }
+
+            return response()->json(['status' => 'success', 'message' => 'Payments retrieved successfully', 'data' => $this->paymentsWithFlag($loan)], 200);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to retrieve payments',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    public function transactions(string $id)
+    public function events(string $id)
     {
-        return $this->error('Collections are not built yet.', 501);
+        try {
+            $loan = Loan::find($id);
+            if (! $loan) {
+                return response()->json(['status' => 'error', 'message' => 'Loan not found'], 404);
+            }
+
+            return response()->json(['status' => 'success', 'message' => 'Loan events retrieved successfully', 'data' => $loan->events()->with('user.employee')->get()->map->present()], 200);
+        } catch (\Throwable $th) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Failed to retrieve loan events',
+                'error' => config('app.debug') ? $th->getMessage() : 'Internal server error',
+            ], 500);
+        }
     }
 
-    public function collectFee(string $id)
+    /** Every payment row, each saying whether the API would let it be reversed. */
+    private function paymentsWithFlag(Loan $loan)
     {
-        return $this->error('Fees are not built yet.', 501);
+        $payments = app(PaymentService::class);
+
+        return $loan->payments()->get()->each(fn ($payment) => $payment->setAttribute('can_reverse', $payments->cannotReverse($payment, $loan) === null));
     }
 
-    public function reschedule(string $id)
+    private function present(Loan $loan, CustomValues $custom, LoanCycle $cycle): Loan
     {
-        return $this->error('Rescheduling is not built yet.', 501);
-    }
+        $loan->load(['member', 'memberGroup.centre:id,branch_id,code,name', 'plan:id,code,name', 'witnesses', 'creator:id,name', 'rateOverrider:id,name', 'events.user']);
+        foreach ($cycle->summary($loan) as $key => $value) {
+            $loan->setAttribute($key, $value);
+        }
+        $loan->setAttribute('custom_fields', $custom->present($loan));
+        $loan->setAttribute('summary', app(LoanSummary::class)->for($loan));
+        $loan->setAttribute('eligibility', app(LoanEligibility::class)->summary($loan, request()->user()));
+        // What the reviewer and approvers must see (spec 5D).
+        $history = app(ApplicationHistory::class);
+        $earlierMember = $history->members($loan->member);
+        $loan->setAttribute('member_previous_applications', $earlierMember);
+        $loan->setAttribute('member_previously_rejected', collect($earlierMember)->where('status', 'rejected')->count());
+        $loan->setAttribute('previous_rejected_loans', $history->loans($loan));
+        // A fee taken for a loan that will never be paid out has to be handed back (reverse its payment).
+        $loan->setAttribute('fee_refund_due', in_array($loan->status, Status::LOAN_NOT_PAID_OUT, true)
+            && $loan->payments()->live()->where('payment_type', 'fee')->exists());
 
-    public function writeOff(string $id)
-    {
-        return $this->error('Write-off is not built yet.', 501);
-    }
-
-    private function moved(Loan $loan, string $action, string $message)
-    {
-        $this->logActivity($action, 'Loan', "{$message}: {$loan->loan_no}");
-
-        return $this->success(['id' => $loan->id, 'status' => $loan->status], $message);
-    }
-
-    private function reason(Request $request): string
-    {
-        return $request->validate(['remarks' => ['required', 'string', 'max:500']])['remarks'];
-    }
-
-    private function validated(Request $request): array
-    {
-        return $request->validate([
-            'member_id' => ['required', 'integer', 'exists:members,id'],
-            'config_group_id' => ['required', 'integer', 'exists:loan_config_groups,id'],
-            'plan_id' => ['required', 'integer', 'exists:repayment_plans,id'],
-            'principal' => ['required', 'numeric', 'decimal:0,2', 'min:1', 'max:10000000'],
-            'loan_date' => ['required', 'date'],
-            'purpose' => ['required', 'string', 'max:200'],
-            'amount_words' => ['nullable', 'string', 'max:200'],
-            'place' => ['nullable', 'string', 'max:100'],
-            'witness_1' => ['nullable', 'string', 'max:120'],
-            'witness_2' => ['nullable', 'string', 'max:120'],
-        ]);
-    }
-
-    private function member(int|string $id): Member
-    {
-        $member = Member::with(['group.centre'])->findOrFail($id);
-        $this->scope->ensure($member->branch_id);
-
-        return $member;
-    }
-
-    private function find(string $id): Loan
-    {
-        $loan = Loan::findOrFail($id);
-        $this->scope->ensure($loan->branch_id);
-
-        return $loan;
-    }
-
-    private function summary(Loan $loan): array
-    {
-        return [
-            ...$loan->only(['id', 'loan_no', 'member_id', 'status', 'principal', 'tenure_periods', 'total_payable']),
-            'member_no' => $loan->member?->member_no,
-            'member_name' => \App\Support\Localized::name($loan->member),
-            'loan_date' => $loan->loan_date?->toDateString(),
-        ];
+        return $loan->unsetRelation('events');
     }
 }
